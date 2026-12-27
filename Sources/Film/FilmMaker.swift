@@ -1,16 +1,11 @@
 // Film/FilmMaker.swift
 // Makes the pictures of any film, one after the other or many at once.
 
+import MediaBits
 import _Concurrency
 
 /// What there is to do for a picture.
 enum FilmJob: Sendable { case h264(H264Job), hevc(HEVCJob), vp8(VP8Job), vp9(VP9Job), av1(AV1Job), grain(GrainJob) }
-
-/// Something large that has its own place.
-final class Home<Value: ~Copyable> {
-    var value: Value
-    init(_ v: consuming Value) { value = v }
-}
 
 /// Makes one picture after the other, whatever kind of film they are of.
 struct FilmMaker: ~Copyable {

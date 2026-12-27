@@ -418,14 +418,14 @@ func playerPlaces(_ channels: Int) -> InlineArray<16, Int> {
 /// Decodes the packets of a stream, one after the other.
 struct VorbisDecoder: ~Copyable {
     let settings: VorbisSettings
-    private var short: CosineTransform<512>, long: CosineTransform<512>
+    private let short: Home<CosineTransform<512>>, long: Home<CosineTransform<512>>
     /// The numbers of each channel, and half of what the last block had for the time after it. The rest of that is the same in reverse.
     private var lines: [Float], rest: [Float], before = 0
     private var mixed: [Float] = [], kinds: [UInt8] = []
 
     init(_ s: VorbisSettings) {
         settings = s
-        short = CosineTransform(size: s.short); long = CosineTransform(size: s.long)
+        short = Home(CosineTransform(size: s.short)); long = Home(CosineTransform(size: s.long))
         lines = [Float](repeating: 0, count: s.channels * s.long); rest = [Float](repeating: 0, count: s.channels * s.long / 2)
     }
 
@@ -485,7 +485,7 @@ struct VorbisDecoder: ~Copyable {
                 case .lines(let f): f.shape(heights[c], &x, c * n, n)
                 case .filter(let f): if let v = filters[c] { f.shape(v, &x, c * n, n) }
                 }
-                if mode.isLong { long.run(&x, at: c * n) } else { short.run(&x, at: c * n) }
+                if mode.isLong { long.value.run(&x, at: c * n) } else { short.value.run(&x, at: c * n) }
             }
         }
         join(n, count, &out, start)

@@ -308,7 +308,7 @@ struct AACWriter: ~Copyable {
     private static func smooth(_ levels: inout [Int], _ active: [Float]) {
         typealias Row = InlineArray<9, Float>
         var costs = Row(repeating: 0), ways: [InlineArray<9, Int8>] = [], last = -1
-        let scales = AACTables.scales.span
+        let table = AACTables.scales, scales = table.span
         for k in levels.indices where levels[k] >= 0 {
             var new = Row(repeating: 0), way = InlineArray<9, Int8>(repeating: 0)
             for d in 0..<9 {

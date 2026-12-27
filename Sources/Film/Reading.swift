@@ -149,8 +149,7 @@ struct Arithmetic {
     mutating func isEnd() -> Bool {
         if spare < 8 { fill() }
         range &-= 2
-        // The end takes seven bits more, of which the last is always 1.
-        if value >= range &<< UInt64(spare) { spare &-= 7; return true }
+        if value >= range &<< UInt64(spare) { return true }
         let shift = range < 256 ? 1 : 0
         range = range &<< UInt64(shift); spare &-= shift
         return false

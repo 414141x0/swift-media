@@ -54,7 +54,7 @@ public struct Picture: Sendable {
     /// How large it is to be seen.
     public let width: Int, height: Int
     /// When it is shown, in the units of its track.
-    public let time: Int
+    public internal(set) var time: Int
     public let colors: PictureColors
     let frame: Frame, left: Int, top: Int
 

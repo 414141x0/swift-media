@@ -50,6 +50,8 @@ struct H264Decoder: ~Copyable {
         // A container gives whole pictures.
         if lengthSize > 0 { finish() }
     }
+    /// Decodes a single unit. Whether a picture is complete shows when the next one begins.
+    mutating func decode(unit d: RawSpan, time: Int) throws(MediaError) { self.time = time; try take(Unit(d, skip: 1)) }
     /// Says that nothing follows.
     mutating func end() { finish(); empty() }
     /// Forgets all pictures, to go on somewhere else.
@@ -88,15 +90,16 @@ struct H264Decoder: ~Copyable {
         if p.isKey { if p.dropsKept { for i in kept.indices { kept[i].isWaiting = false } }; empty(); kept = [] }
         else if p.frameNumber != lastReferenceNumber, p.frameNumber != (lastReferenceNumber + 1) % most, !kept.isEmpty {
             // Pictures that are missing on purpose, or lost: the nearest one takes their place.
-            var n = (lastReferenceNumber + 1) % most, tries = 0
-            while n != p.frameNumber, tries < f.references {
+            let missing = (p.frameNumber - lastReferenceNumber - 1 + most) % most
+            var n = (p.frameNumber - min(missing, f.references) + most) % most
+            while n != p.frameNumber {
                 if let last = kept.last(where: { $0.isReference }) {
                     count += 1
                     let g = Frame(last.frame.layout, last.frame.planes, last.frame.motion, number: count, order: last.frame.order)
-                    slide()
+                    slide(before: n)
                     kept.append(Kept(frame: g, time: 0, number: n, isReference: true, isWaiting: false))
                 }
-                n = (n + 1) % most; tries += 1
+                n = (n + 1) % most
             }
         }
         part = p
@@ -166,10 +169,10 @@ struct H264Decoder: ~Copyable {
     }
 
     /// Makes room for one more.
-    private mutating func slide() {
+    private mutating func slide(before now: Int) {
         let n = kept.count { $0.isReference }
         if n >= max(film!.references, 1) {
-            let most = 1 << film!.frameBits, now = part?.frameNumber ?? lastReferenceNumber
+            let most = 1 << film!.frameBits
             if let i = kept.indices.filter({ kept[$0].isReference && kept[$0].long == nil }).min(by: { a, b in
                 (kept[a].number > now ? kept[a].number - most : kept[a].number) < (kept[b].number > now ? kept[b].number - most : kept[b].number)
             }) { kept[i].isReference = false }
@@ -204,7 +207,7 @@ struct H264Decoder: ~Copyable {
                 }
             }
             kept.removeAll { !$0.isReference && !$0.isWaiting }
-        } else if p.isReference, !p.isKey { slide() }
+        } else if p.isReference, !p.isKey { slide(before: p.frameNumber) }
         if p.isKey, p.isLongKey { long = 0 }
         if isReset { empty(); order = 0; highOrder = 0; lowOrder = 0 }
         let frame = Frame(layout, planes, motion, number: count, order: order)

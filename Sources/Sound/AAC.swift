@@ -64,7 +64,7 @@ struct AACSettings: Sendable, Equatable {
 }
 
 struct AACDecoder: ~Copyable {
-    private var long = CosineTransform(size: 1024), short = CosineTransform(size: 128)
+    private var long = CosineTransform<128>(size: 1024), short = CosineTransform<128>(size: 128)
     /// The numbers of two channels, and what each has left over from the last frame.
     private var lines = [Float](repeating: 0, count: 2 * 1024)
     private var overlaps: [[Float]], wasBent: [Bool]
@@ -461,7 +461,7 @@ struct AACDecoder: ~Copyable {
         Self.finish(shapes[c], c * 1024, &lines, &long, &short, &wasBent[channel], &overlaps[channel], &made, place * 1024)
     }
     private static func finish(
-        _ s: Shape, _ base: Int, _ lines: inout [Float], _ long: inout CosineTransform, _ short: inout CosineTransform, _ wasBent: inout Bool, _ rest: inout [Float],
+        _ s: Shape, _ base: Int, _ lines: inout [Float], _ long: inout CosineTransform<128>, _ short: inout CosineTransform<128>, _ wasBent: inout Bool, _ rest: inout [Float],
         _ made: inout [Float], _ start: Int
     ) {
         var out = made.mutableSpan

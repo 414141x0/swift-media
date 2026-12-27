@@ -34,3 +34,20 @@ extension SIMD4<Float> {
         return Self(Float(bitPattern: b[0]), Float(bitPattern: b[1]), Float(bitPattern: b[2]), Float(bitPattern: b[3]))
     }
 }
+/// e to the power of `x`.
+public func exponential(_ x: Double) -> Double {
+    let n = (x / 0.6931471805599453).rounded(), r = x - n * 0.6931471805599453
+    if n < -1000 { return 0 }
+    var s = 1.0, i = 14.0
+    while i > 0 { s = 1 + s * r / i; i -= 1 }
+    return Double(sign: .plus, exponent: Int(min(n, 1000)), significand: s)
+}
+/// The angle that has a tangent, which isn't negative.
+public func arcTangent(_ x: Double) -> Double {
+    if x > 1 { return .pi / 2 - arcTangent(1 / x) }
+    // Half of the angle, twice, so that the series is short.
+    let a = x / (1 + (1 + x * x).squareRoot()), b = a / (1 + (1 + a * a).squareRoot()), bb = b * b
+    var s = 0.0, i = 25.0
+    while i > 0 { s = 1 / i - bb * s; i -= 2 }
+    return 4 * b * s
+}

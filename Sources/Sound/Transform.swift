@@ -3,12 +3,12 @@
 
 import MediaBits
 
-/// The transform that AAC is made of: from `size` numbers for frequencies, 1024 at the most, to twice as many moments, of which half are the
-/// others in reverse.
-struct CosineTransform: ~Copyable, Sendable {
+/// The transform that AAC and Vorbis are made of: from `size` numbers for frequencies, 8 for each of the places at the most, to twice as many
+/// moments, of which half are the others in reverse. There have to be a power of 2 of both.
+struct CosineTransform<let places: Int>: ~Copyable, Sendable {
     typealias F = SIMD4<Float>
     /// Numbers for a transform of complex ones. Places in it are always masked, so that none has to be checked.
-    private typealias Numbers = InlineArray<128, F>
+    private typealias Numbers = InlineArray<places, F>
     private struct Turn { var c = F.zero, s = F.zero }
     private struct Turns { var r1 = F.zero, i1 = F.zero, r2 = F.zero, i2 = F.zero, r3 = F.zero, i3 = F.zero }
 
@@ -51,7 +51,7 @@ struct CosineTransform: ~Copyable, Sendable {
         for i in 0..<g {
             let a = x.bytes.load(fromByteOffset: (at &+ 8 &* i) &* 4, as: SIMD8<Float>.self), b = x.bytes.load(fromByteOffset: (at &+ size &- 8 &- 8 &* i) &* 4, as: SIMD8<Float>.self)
             let p = a.evenHalf, q = b.oddHalf.reversed, t = turns[i]
-            re[i & 127] = p * t.c - q * t.s; im[i & 127] = p * t.s + q * t.c
+            re[i & (places &- 1)] = p * t.c - q * t.s; im[i & (places &- 1)] = p * t.s + q * t.c
         }
         if Self.fourier(&re, &im, &re2, &im2, steps.span, g) { Self.after(&re2, &im2, turns, &x, at, g) } else { Self.after(&re, &im, turns, &x, at, g) }
     }
@@ -60,7 +60,7 @@ struct CosineTransform: ~Copyable, Sendable {
         for i in 0..<g / 2 {
             // Every other number comes from the other end.
             let k = g &- 1 &- i, t = turns[i], w = turns[k]
-            let a = u[i & 127], b = v[i & 127], c = u[k & 127], d = v[k & 127]
+            let a = u[i & (places &- 1)], b = v[i & (places &- 1)], c = u[k & (places &- 1)], d = v[k & (places &- 1)]
             let r = a * t.c - b * t.s, m = (F.zero - a * t.s - b * t.c).reversed, r2 = c * w.c - d * w.s, m2 = (F.zero - c * w.s - d * w.c).reversed
             x.storeBytes(of: SIMD8(r[0], m2[0], r[1], m2[1], r[2], m2[2], r[3], m2[3]), toByteOffset: (at &+ 8 &* i) &* 4, as: SIMD8<Float>.self)
             x.storeBytes(of: SIMD8(r2[0], m[0], r2[1], m[1], r2[2], m[2], r2[3], m[3]), toByteOffset: (at &+ 8 &* k) &* 4, as: SIMD8<Float>.self)
@@ -85,15 +85,15 @@ struct CosineTransform: ~Copyable, Sendable {
     }
     private static func last(_ a: inout Numbers, _ b: inout Numbers, _ c: inout Numbers, _ d: inout Numbers, _ s: Int) {
         for q in 0..<s {
-            let a0 = a[q & 127], a1 = a[(q &+ s) & 127], b0 = b[q & 127], b1 = b[(q &+ s) & 127]
-            c[q & 127] = a0 + a1; c[(q &+ s) & 127] = a0 - a1
-            d[q & 127] = b0 + b1; d[(q &+ s) & 127] = b0 - b1
+            let a0 = a[q & (places &- 1)], a1 = a[(q &+ s) & (places &- 1)], b0 = b[q & (places &- 1)], b1 = b[(q &+ s) & (places &- 1)]
+            c[q & (places &- 1)] = a0 + a1; c[(q &+ s) & (places &- 1)] = a0 - a1
+            d[q & (places &- 1)] = b0 + b1; d[(q &+ s) & (places &- 1)] = b0 - b1
         }
     }
     /// Four parts become one: reads four numbers that are `far` from each other, and gives the four that they become.
     @inline(__always) private static func butterfly(_ a: inout Numbers, _ b: inout Numbers, _ i: Int, _ far: Int, _ w: Turns) -> (F, F, F, F, F, F, F, F) {
-        let a0 = a[i & 127], a1 = a[(i &+ far) & 127], a2 = a[(i &+ 2 &* far) & 127], a3 = a[(i &+ 3 &* far) & 127]
-        let b0 = b[i & 127], b1 = b[(i &+ far) & 127], b2 = b[(i &+ 2 &* far) & 127], b3 = b[(i &+ 3 &* far) & 127]
+        let a0 = a[i & (places &- 1)], a1 = a[(i &+ far) & (places &- 1)], a2 = a[(i &+ 2 &* far) & (places &- 1)], a3 = a[(i &+ 3 &* far) & (places &- 1)]
+        let b0 = b[i & (places &- 1)], b1 = b[(i &+ far) & (places &- 1)], b2 = b[(i &+ 2 &* far) & (places &- 1)], b3 = b[(i &+ 3 &* far) & (places &- 1)]
         let p = a0 + a2, q = a0 - a2, r = a1 + a3, s = a1 - a3, p2 = b0 + b2, q2 = b0 - b2, r2 = b1 + b3, s2 = b1 - b3
         let u1 = q + s2, v1 = q2 - s, u2 = p - r, v2 = p2 - r2, u3 = q - s2, v3 = q2 + s
         return (p + r, u1 * w.r1 - v1 * w.i1, u2 * w.r2 - v2 * w.i2, u3 * w.r3 - v3 * w.i3, p2 + r2, u1 * w.i1 + v1 * w.r1, u2 * w.i2 + v2 * w.r2, u3 * w.i3 + v3 * w.r3)
@@ -106,8 +106,8 @@ struct CosineTransform: ~Copyable, Sendable {
             let w = steps[at &+ p]
             for q in 0..<s {
                 let v = butterfly(&a, &b, p &* s &+ q, m &* s, w), o = 4 &* p &* s &+ q
-                c[o & 127] = v.0; c[(o &+ s) & 127] = v.1; c[(o &+ 2 &* s) & 127] = v.2; c[(o &+ 3 &* s) & 127] = v.3
-                d[o & 127] = v.4; d[(o &+ s) & 127] = v.5; d[(o &+ 2 &* s) & 127] = v.6; d[(o &+ 3 &* s) & 127] = v.7
+                c[o & (places &- 1)] = v.0; c[(o &+ s) & (places &- 1)] = v.1; c[(o &+ 2 &* s) & (places &- 1)] = v.2; c[(o &+ 3 &* s) & (places &- 1)] = v.3
+                d[o & (places &- 1)] = v.4; d[(o &+ s) & (places &- 1)] = v.5; d[(o &+ 2 &* s) & (places &- 1)] = v.6; d[(o &+ 3 &* s) & (places &- 1)] = v.7
             }
         }
     }
@@ -116,7 +116,7 @@ struct CosineTransform: ~Copyable, Sendable {
         @inline(__always) func put(_ a: F, _ b: F, _ c: F, _ d: F, _ to: inout Numbers, _ i: Int) {
             let p = SIMD8(lowHalf: a, highHalf: b), q = SIMD8(lowHalf: c, highHalf: d)
             let even = SIMD8(lowHalf: p.evenHalf, highHalf: q.evenHalf), odd = SIMD8(lowHalf: p.oddHalf, highHalf: q.oddHalf)
-            to[i & 127] = even.evenHalf; to[(i &+ 1) & 127] = odd.evenHalf; to[(i &+ 2) & 127] = even.oddHalf; to[(i &+ 3) & 127] = odd.oddHalf
+            to[i & (places &- 1)] = even.evenHalf; to[(i &+ 1) & (places &- 1)] = odd.evenHalf; to[(i &+ 2) & (places &- 1)] = even.oddHalf; to[(i &+ 3) & (places &- 1)] = odd.oddHalf
         }
         for p in 0..<m {
             let v = butterfly(&a, &b, p, m, steps[p])

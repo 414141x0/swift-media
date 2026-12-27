@@ -13,17 +13,19 @@ public struct Caption: Sendable, Equatable {
 
 extension MovieTrack {
     /// Whether ``captions(in:)`` can read it.
-    public var hasCaptions: Bool { kind == .text && ["tx3g", "text", "wvtt"].contains(codec) }
+    public var hasCaptions: Bool { kind == .text && ["tx3g", "text", "wvtt", "utf8"].contains(codec) }
     /// All that the track says. `data` is the whole file.
     public func captions(in data: borrowing Span<UInt8>) -> [Caption] {
         guard hasCaptions, scale > 0 else { return [] }
         let d = data.bytes
         return samples.compactMap { s in
-            guard s.offset >= 0, s.size >= 2, s.offset + s.size <= d.byteCount else { return nil }
+            guard s.offset >= 0, s.size >= (codec == "utf8" ? 1 : 2), s.offset + s.size <= d.byteCount else { return nil }
             var text: String
             if codec == "wvtt" {
                 let all = Box.all(d, s.offset..<s.offset + s.size).filter { $0.name == "vttc" }
                 text = all.compactMap { c in c.boxes(d)["payl"].map { Caption.plain(String(decoding: d.array($0.start..<$0.end), as: UTF8.self)) } }.joined(separator: "\n")
+            } else if codec == "utf8" {
+                text = Caption.plain(String(decoding: d.array(s.offset..<s.offset + s.size), as: UTF8.self))
             } else {
                 var f = Fields(d, at: s.offset)
                 let n = min(f.take(2), s.size - 2), b = d.array(f.position..<f.position + n)

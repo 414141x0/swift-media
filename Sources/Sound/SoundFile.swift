@@ -8,7 +8,7 @@ public import Movies
 public enum SoundFormat: Sendable, CaseIterable {
     /// MP3, and the older layers of the same standard.
     case mpeg
-    case aac, flac, alac
+    case aac, flac, alac, vorbis, opus
     /// WAV, AIFF and AU: sound that isn't compressed, or only as telephones do.
     case plain
 }
@@ -28,6 +28,11 @@ public struct SoundFile: Sendable {
         if Movie.canRead(data.span) {
             guard let t = try Movie(data.span).tracks.first(where: { $0.kind == .sound }) else { throw .unsupported }
             self = try SoundFile(data, t)
+            return
+        }
+        if let f = OggFile(data.span) {
+            let s = try PackedSound(ogg: f)
+            self.data = f.data; packets = s.packets; format = s.format; coding = s.coding; rate = s.rate; channels = s.channels; skip = s.skip; count = s.count
             return
         }
         self.data = data

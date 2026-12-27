@@ -20,22 +20,34 @@ func file(_ name: String) throws -> [UInt8] {
         return (0..<12000).flatMap { [triangle($0, 100, 6000) + triangle($0, 37, 1500), triangle($0, 147, 7000)] }
     }()
 
-    @Test(arguments: ["tone.wav", "tone.aiff", "tone.flac", "tone-alac.m4a", "tone.caf"]) func `what is exact stays exact`(_ name: String) throws {
+    @Test(arguments: ["tone.wav", "tone.aiff", "tone.flac", "tone-alac.m4a", "tone.caf", "tone.oga"]) func `what is exact stays exact`(_ name: String) throws {
         let s = try SoundFile(file(name)).samples()
         #expect(s.rate == 44100 && s.channels == 2)
         #expect(s.values == Self.tone.map { Float($0) / 32768 })
     }
-    @Test(arguments: [("tone.mp3", 0.006), ("tone.m4a", 0.006), ("tone.au", 0.006)]) func `what is smaller sounds the same`(_ name: String, _ most: Float) throws {
+    @Test(arguments: [("tone.mp3", 0.006), ("tone.m4a", 0.006), ("tone.au", 0.006), ("tone.ogg", 0.02)]) func `what is smaller sounds the same`(_ name: String, _ most: Float) throws {
         let s = try SoundFile(file(name)).samples()
         #expect(s.channels == 2 && s.count >= 12000)
         var error: Float = 0
         for i in 2000..<20000 { error += abs(s.values[i] - Float(Self.tone[i]) / 32768) }
         #expect(error / 18000 < most, "\(name): \(error / 18000)")
     }
-    @Test(arguments: ["tone.mp3", "tone.m4a", "tone.flac", "tone-alac.m4a"]) func `any part is like the whole`(_ name: String) async throws {
+    @Test(arguments: ["tone.mp3", "tone.m4a", "tone.flac", "tone-alac.m4a", "tone.ogg", "tone.oga"]) func `any part is like the whole`(_ name: String) async throws {
         let f = try SoundFile(file(name)), all = f.samples(), part = f.samples(5000..<7000)
         #expect(part.values == Array(all.values[10000..<14000]))
         #expect(await f.concurrentSamples() == all)
+    }
+    /// Opus always has 48000 samples a second, so this one is compared at the places that both have.
+    @Test(arguments: ["tone.opus", "tone.webm"]) func `opus sounds the same`(_ name: String) async throws {
+        let f = try SoundFile(file(name)), all = f.samples()
+        #expect(all.rate == 48000 && all.channels == 2 && all.count == 13062)
+        var error: Float = 0
+        for i in 10..<70 { for c in 0..<2 { error += abs(all.values[(i * 160) * 2 + c] - Float(Self.tone[(i * 147) * 2 + c]) / 32768) } }
+        #expect(error / 120 < 0.02, "\(error / 120)")
+        // What was heard before fades from memory, but is never quite gone.
+        let part = f.samples(8000..<10000)
+        #expect(zip(part.values, all.values[16000...]).allSatisfy { abs($0 - $1) < 0.002 })
+        #expect(await f.concurrentSamples().count == all.count)
     }
     @Test(arguments: [0.5, 1, 1.5, 2]) func `another speed has the same key`(_ speed: Double) throws {
         // A wave with 441 turns a second.
@@ -143,7 +155,7 @@ func file(_ name: String) throws -> [UInt8] {
 
 @Suite struct DamageTests {
     /// Whatever is wrong with a file, it is refused or shows something, and nothing stops.
-    @Test(arguments: ["tone.mp3", "tone.m4a", "tone.flac", "tone-alac.m4a", "tone.caf", "tone.aiff", "high.mp4", "base.264", "main.mp4", "fine.265", "turned.heic"])
+    @Test(arguments: ["tone.mp3", "tone.m4a", "tone.flac", "tone-alac.m4a", "tone.caf", "tone.aiff", "tone.ogg", "tone.oga", "tone.opus", "tone.webm", "high.mp4", "base.264", "main.mp4", "fine.265", "turned.heic"])
     func `damaged files do no harm`(_ name: String) async throws {
         let whole = try file(name)
         var x: UInt64 = 0x9E37_79B9_7F4A_7C15

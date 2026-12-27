@@ -1,5 +1,5 @@
 // Movies/Movie.swift
-// MP4 and QuickTime files: what tracks there are, and where the samples of each are in the file.
+// What tracks a film has, and where the samples of each are in the file. This is how MP4 and QuickTime files say it.
 
 public import MediaBits
 
@@ -32,6 +32,8 @@ public struct MovieTrack: Sendable {
     public var start = 0, length: Int?
     /// How many seconds the film goes on before it begins.
     public var delay = 0.0
+    /// How many units at the end of the last sample of sound aren't to be heard.
+    public var cut = 0
     /// In the order in which they are decoded.
     public var samples: [MovieSample] = []
 
@@ -55,11 +57,12 @@ public struct Movie: Sendable {
 
     /// Whether data looks like such a file.
     public static func canRead(_ d: borrowing Span<UInt8>) -> Bool {
-        d.count >= 12 && [[0x66, 0x74, 0x79, 0x70], [0x6D, 0x6F, 0x6F, 0x76], [0x77, 0x69, 0x64, 0x65], [0x6D, 0x64, 0x61, 0x74]].contains([d[4], d[5], d[6], d[7]])
+        isMatroska(d) || d.count >= 12 && [[0x66, 0x74, 0x79, 0x70], [0x6D, 0x6F, 0x6F, 0x76], [0x77, 0x69, 0x64, 0x65], [0x6D, 0x64, 0x61, 0x74]].contains([d[4], d[5], d[6], d[7]])
     }
 
     /// Reads all but the samples themselves.
     public init(_ data: borrowing Span<UInt8>) throws(MediaError) {
+        if Self.isMatroska(data) { self = try Movie(matroska: data.bytes); return }
         let d = data.bytes, all = Box.all(d, 0..<d.byteCount)
         guard let moov = all["moov"] else { throw .unsupported }
         let boxes = moov.boxes(d)

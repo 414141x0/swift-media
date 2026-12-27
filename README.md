@@ -30,15 +30,16 @@ let pixels = try await photo.concurrentPixels()    // Upright, with how opaque e
 
 | Module | |
 |---|---|
-| `Sound` | MP3 and its older layers, AAC (LC), FLAC, Apple Lossless, and sound that isn't compressed in WAV, RF64, AIFF, AIFF-C, AU and CAF. `SoundReader` reads piece by piece into memory of yours, for playing. `Stretcher` plays it faster or slower, with voices as high as they were |
+| `Sound` | MP3 and its older layers, AAC (LC), FLAC, Apple Lossless, Opus, Vorbis, and sound that isn't compressed in WAV, RF64, AIFF, AIFF-C, AU, CAF and Ogg. `SoundReader` reads piece by piece into memory of yours, for playing. `Stretcher` plays it faster or slower, with voices as high as they were |
 | `Film` | H.264 and H.265 in MP4 and MOV files or on their own, and HEIC photos. `Picture.forEachPart` and `Picture.mix` hand over the numbers of a picture as they are, and what makes colours of them, for a GPU |
-| `Movies` | What is in MP4, MOV, M4A and HEIF files: tracks, samples, titles, covers, captions, items and their properties |
+| `Movies` | What is in MP4, MOV, M4A, HEIF, WebM and Matroska files: tracks, samples, titles, covers, captions, items and their properties |
 
 ## How right it is
 
 - H.264: all 99 of the standard's test films that are progressive, with eight bits and colours for every 2 by 2 pixels, come out bit for bit as from FFmpeg.
 - H.265: so do all 142 test films of the first edition, with 8 and 10 bits. FFmpeg doesn't read one of them; there every picture has the checksum that its film gives for it.
 - FLAC, Apple Lossless and plain sound are exact. MP3 and AAC differ from FFmpeg by less than two millionths.
+- Opus: speech is bit for bit what the reference decoder makes of the standard's test vectors, and everything else differs from it by less than its 16 bits can show, with any number of channels. Only what fills the gap of a lost packet is our own. Vorbis differs from FFmpeg by less than a ten-thousandth, back to files of the first betas.
 - Damaged files are refused or show something. Tens of thousands of them, each damaged at random, are part of how this was made, and some of the tests.
 
 ## How fast it is
@@ -54,12 +55,14 @@ On an M4 Pro with 12 cores:
 | 2 minutes of MP3 | 72 ms | AudioToolbox: 86 ms |
 | 2 minutes of AAC | 36 ms | AudioToolbox: 35 to 46 ms |
 | 2 minutes of FLAC | 63 ms | AudioToolbox: 90 ms |
+| 2 minutes of Opus, 128 kbit/s | 147 ms | FFmpeg with libopus: 174 ms |
+| 2 minutes of Vorbis | 75 ms | FFmpeg: 71 ms, with libvorbis 143 ms |
 
 Many pictures of a film are made at once. Each follows the ones it is made from as closely as its blocks allow, and gives away what is done in bands of 64 rows, which nobody changes any more. So nothing is shared that could change, and the result is the same on any number of cores, for damaged films too.
 
 ## What is missing
 
-Interlaced H.264, more than 8 bits in H.264 or 10 in H.265, colours for every pixel or every other one, AV1 and AVIF, VP8 and VP9 films, Matroska and WebM, Opus, Vorbis, the upper half of HE-AAC, and all writing but of WAV files.
+Interlaced H.264, more than 8 bits in H.264 or 10 in H.265, colours for every pixel or every other one, AV1 and AVIF, VP8 and VP9 films, the upper half of HE-AAC, and all writing but of WAV files.
 
 ## Patents
 

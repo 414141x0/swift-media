@@ -3,7 +3,11 @@
 
 import MediaBits
 
-struct FLACSettings: Sendable, Equatable { var rate: Int, channels: Int, bits: Int }
+struct FLACSettings: Sendable, Equatable {
+    let rate: Int, channels: Int, bits: Int
+    /// From where the head of a stream has them.
+    init(_ b: Bits) { var b = b; rate = b.take(20); channels = b.take(3) + 1; bits = b.take(5) + 1 }
+}
 
 /// Where the frames of a file are.
 struct FLACFrames: Sendable {
@@ -23,7 +27,8 @@ struct FLACFrames: Sendable {
         b.skip(16)
         packets.size = b.take(16)
         b.skip(48)
-        settings = FLACSettings(rate: b.take(20), channels: b.take(3) + 1, bits: b.take(5) + 1)
+        settings = FLACSettings(b)
+        b.skip(28)
         count = b.take(4) << 32 | b.take(32)
         guard packets.size >= 16, settings.rate > 0, settings.bits >= 4 else { throw .damaged }
         i += 4

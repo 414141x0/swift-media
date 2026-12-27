@@ -22,8 +22,15 @@ struct Packets: Sendable {
     }
 }
 
+/// Something too large for the stack of a task.
+final class Boxed<Value: ~Copyable> { var value: Value; init(_ v: consuming Value) { value = v } }
+
 /// How the packets are coded.
-enum Coding: Sendable { case mpeg(channels: Int), aac(AACSettings), flac(FLACSettings), alac(ALACSettings), plain(PlainFormat) }
+enum Coding: Sendable { case mpeg(channels: Int), aac(AACSettings), flac(FLACSettings), alac(ALACSettings), plain(PlainFormat)
+    /// The streams of a file that follow each other, and the packets that they begin with.
+    case vorbis([(first: Int, settings: VorbisSettings)])
+    case opus([(first: Int, settings: OpusSettings)])
+}
 
 /// Reads the sound of a file from any place on, as much at a time as is needed. It keeps what later parts need of earlier ones.
 public struct SoundReader: ~Copyable {
@@ -34,7 +41,7 @@ public struct SoundReader: ~Copyable {
     /// The next sample.
     public private(set) var position = 0
 
-    private var mpeg: MP3Decoder?, aac: AACDecoder?, flac: FLACDecoder?, alac: ALACDecoder?
+    private var mpeg: MP3Decoder?, aac: AACDecoder?, flac: FLACDecoder?, alac: ALACDecoder?, vorbis: Boxed<VorbisDecoder>?, opus: Boxed<OpusDecoder>?
     /// The packet that is decoded next, and the samples that the last one had. Those from `used` on weren't given out yet.
     private var next = 0, rest: [Float] = [], used = 0
 
@@ -48,7 +55,7 @@ public struct SoundReader: ~Copyable {
         position = min(max(sample, 0), count)
         rest.removeAll(keepingCapacity: true); used = 0
         let target = position + skip, wanted = packets.index(of: target)
-        mpeg = nil; aac = nil; flac = nil; alac = nil
+        mpeg = nil; aac = nil; flac = nil; alac = nil; vorbis = nil; opus = nil
         next = wanted
         switch coding {
         case .mpeg:
@@ -60,6 +67,8 @@ public struct SoundReader: ~Copyable {
         case .aac(let s): aac = AACDecoder(s); next = max(wanted - 1, 0)
         case .flac(let s): flac = FLACDecoder(s)
         case .alac(let s): alac = ALACDecoder(s)
+        case .vorbis: next = max(wanted - 1, 0)
+        case .opus: while next > 0, packets.first(wanted) - packets.first(next) < 9600 { next -= 1 }
         case .plain: break
         }
         // What comes before is thrown away.
@@ -86,6 +95,12 @@ public struct SoundReader: ~Copyable {
         case .aac: _ = aac?.decode(d, number: next, into: &out, at: start)
         case .flac: _ = flac?.decode(d, count: packets.first(next + 1) - packets.first(next), into: &out, at: start)
         case .alac: _ = alac?.decode(d, count: packets.first(next + 1) - packets.first(next), into: &out, at: start)
+        case .vorbis(let all):
+            if let s = all.last(where: { $0.first <= next }), vorbis == nil || s.first == next { vorbis = Boxed(VorbisDecoder(s.settings)) }
+            _ = vorbis?.value.decode(d, count: packets.first(next + 1) - packets.first(next), into: &out, at: start)
+        case .opus(let all):
+            if let s = all.last(where: { $0.first <= next }), opus == nil || s.first == next { opus = Boxed(OpusDecoder(s.settings)) }
+            _ = opus?.value.decode(d, count: packets.first(next + 1) - packets.first(next), into: &out, at: start)
         case .plain(let f): f.decode(d, into: &out, at: start)
         }
         next += 1

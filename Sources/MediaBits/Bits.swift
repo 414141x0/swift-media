@@ -103,3 +103,26 @@ public struct Codes: Sendable {
         return e == 0 ? -1 : Int(e &>> 8)
     }
 }
+
+/// Reads a stream bit by bit, the lowest of each byte first. Behind its end there are only zeros, and `isShort` tells.
+public struct LowBits: BitwiseCopyable, ~Escapable {
+    public let bytes: RawSpan
+    /// The next bit.
+    public var position: Int
+    @inlinable @_lifetime(copy bytes) public init(_ bytes: RawSpan, at position: Int = 0) { self.bytes = bytes; self.position = position }
+    @inlinable public var isShort: Bool { position > bytes.byteCount &<< 3 }
+    /// The bits ahead, the next one lowest. At least 57 of them are there.
+    @inlinable @inline(__always) public var ahead: UInt64 {
+        let i = position &>> 3
+        return (i &+ 8 <= bytes.byteCount ? bytes.load(fromByteOffset: i, as: UInt64.self, .littleEndian) : last(i)) &>> UInt64(position & 7)
+    }
+    @usableFromInline func last(_ i: Int) -> UInt64 {
+        var v: UInt64 = 0
+        for k in 0..<8 where i &+ k < bytes.byteCount { v |= UInt64(bytes.load(fromByteOffset: i &+ k, as: UInt8.self)) &<< UInt64(8 &* k) }
+        return v
+    }
+    /// The next `n` bits, which are 32 at the most.
+    @inlinable @inline(__always) @_lifetime(self: copy self)
+    public mutating func take(_ n: Int) -> Int { let v = ahead & (1 &<< UInt64(n) &- 1); position &+= n; return Int(truncatingIfNeeded: v) }
+    @inlinable @inline(__always) @_lifetime(self: copy self) public mutating func flag() -> Bool { take(1) != 0 }
+}

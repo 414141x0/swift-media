@@ -84,6 +84,8 @@ public struct Still: Sendable {
         if item.ranges.count == 1 { try d.decode(data.span.bytes.extracting(item.ranges[0]), time: 0) } else { let all = item.ranges.flatMap { data[$0] }; try d.decode(all.span.bytes, time: 0) }
         d.end()
         guard let p = d.next() else { throw .damaged }
+        var maker = FilmMaker()
+        while let j = d.nextJob() { maker.make(.hevc(j)) }
         return p
     }
     /// Decodes parts next to each other, as many at once as there are cores.
@@ -106,27 +108,26 @@ public struct Still: Sendable {
     private static func join(_ all: [Picture], _ item: StillItem, _ part: StillItem, _ colors: PictureColors) throws(MediaError) -> Picture {
         let p = try whole(all, item, part, colors)
         guard let c = item.crop else { return p }
-        return Picture(width: c.width, height: c.height, time: 0, colors: colors, bits: p.bits, frame: p.frame, left: p.left + c.left, top: p.top + c.top)
+        return Picture(width: c.width, height: c.height, time: 0, colors: colors, bits: p.bits, colorBits: p.colorBits, frame: p.frame, left: p.left + c.left, top: p.top + c.top)
     }
     private static func whole(_ all: [Picture], _ item: StillItem, _ part: StillItem, _ colors: PictureColors) throws(MediaError) -> Picture {
-        guard let first = all.first, case .wide(_, let bits) = first.frame, all.allSatisfy({ $0.width == first.width && $0.height == first.height && $0.bits == first.bits }), first.width * all.count >= item.width, first.height * all.count >= item.height else { throw .damaged }
-        if all.count == 1 { return Picture(width: item.width, height: item.height, time: 0, colors: colors, bits: first.bits, frame: first.frame, left: first.left, top: first.top) }
+        guard let first = all.first, all.allSatisfy({ $0.width == first.width && $0.height == first.height && $0.bits == first.bits }), first.width * all.count >= item.width, first.height * all.count >= item.height else { throw .damaged }
+        if all.count == 1 { return Picture(width: item.width, height: item.height, time: 0, colors: colors, bits: first.bits, colorBits: first.colorBits, frame: first.frame, left: first.left, top: first.top) }
         guard first.width == part.width, first.height == part.height else { throw .damaged }
         let across = (item.width + part.width - 1) / part.width, down = all.count / across
-        let layout = PictureLayout(width: across * part.width, height: down * part.height, border: 16)
-        var planes: WidePlanes = [[], [], []]
+        let layout = PictureLayout(width: across * part.width, height: down * part.height, border: 16, isWhole: true), frame = Frame(layout, number: 0, order: 0)
+        var out = [UInt16](repeating: 0, count: layout.size(0))
         for c in 0..<3 {
-            let stride = c == 0 ? layout.stride : layout.colorStride, start = c == 0 ? layout.start : layout.colorStart, half = c == 0 ? 0 : 1
-            var out = [UInt16](repeating: 0, count: c == 0 ? layout.size : layout.size / 4)
+            let half = c == 0 ? 0 : 1, stride = layout.stride >> half, w = part.width >> half, h = part.height >> half
             for (i, p) in all.enumerated() {
-                guard case .wide(let f, _) = p.frame else { throw .damaged }
-                let l = f.layout, s = c == 0 ? l.stride : l.colorStride, from = (c == 0 ? l.start : l.colorStart) + (p.top >> half) * s + p.left >> half
-                let at = start + (i / across) * (part.height >> half) * stride + (i % across) * (part.width >> half)
-                WideBlocks.copy(f.planes[c], from, s, &out, at, stride, part.width >> half, part.height >> half)
+                for y in 0..<h {
+                    let (band, from) = p.frame.row(c, p.top >> half + y)
+                    WideBlocks.copy(band.wide, from + p.left >> half, 0, &out, layout.start(c, 0) + ((i / across) * h + y) * stride + (i % across) * w, stride, w, 1)
+                }
             }
-            planes[c] = out
         }
-        return Picture(width: item.width, height: item.height, time: 0, colors: colors, bits: first.bits, frame: .wide(WideFrame(layout, planes, [], order: 0), bits), left: 0, top: 0)
+        frame.add(Band(wide: out))
+        return Picture(width: item.width, height: item.height, time: 0, colors: colors, bits: first.bits, colorBits: first.colorBits, frame: frame, left: 0, top: 0)
     }
     /// Makes pixels as opaque as the brightness of another picture says.
     private func cover(_ p: inout [UInt8], _ a: Picture) throws(MediaError) {

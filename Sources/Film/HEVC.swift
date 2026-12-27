@@ -5,16 +5,17 @@ import MediaBits
 
 /// A picture that is kept because others are made from it, or because its time hasn't come.
 private struct WideKept {
-    let frame: WideFrame, time: Int, number: Int8, crop: (left: Int, right: Int, top: Int, bottom: Int), colors: PictureColors, bits: SIMD2<Int>
+    let frame: Frame, time: Int, number: Int8, crop: (left: Int, right: Int, top: Int, bottom: Int), colors: PictureColors, bits: SIMD2<Int>
     var isReference = true, isLong = false, isWaiting: Bool
 }
 
+/// Finds out what there is to do for each picture, and in which order they are shown. `HEVCMaker` makes them.
 struct HEVCDecoder: ~Copyable {
     private var films = [HEVCFilm?](repeating: nil, count: 16), looks = [HEVCLook?](repeating: nil, count: 64)
-    private var blocks: HEVCBlocks?, film: HEVCFilm?, filmData: [Int: [UInt8]] = [:], startedData: [UInt8] = []
-    private var kept: [WideKept] = [], finished: [Picture] = []
+    private var film: HEVCFilm?, filmNumber = 0, filmData: [Int: [UInt8]] = [:], startedData: [UInt8] = []
+    private var kept: [WideKept] = [], finished: [Picture] = [], jobs: [HEVCJob] = []
     // The picture that is decoded.
-    private var part: HEVCPart?, time = 0, order = 0, tiles: (columns: [Int], rows: [Int]) = ([], []), isShown = true
+    private var part: HEVCPart?, parts: [HEVCSlice] = [], count: Int32 = 0, time = 0, order = 0, tiles: (columns: [Int], rows: [Int]) = ([], []), isShown = true
     /// Which pictures it can be made from: earlier, later, and kept for long.
     private var before: [WideReference] = [], after: [WideReference] = [], long: [WideReference] = []
     // What the last ones had.
@@ -51,8 +52,11 @@ struct HEVCDecoder: ~Copyable {
     }
     mutating func decode(unit d: RawSpan, time: Int) throws(MediaError) { self.time = time; if d.byteCount > 1 { try take(Unit(d, skip: 2)) } }
     mutating func end() { finish(); empty() }
-    mutating func restart() { part = nil; if blocks != nil { _ = blocks!.next() }; kept = []; finished = []; isBeginning = true }
+    mutating func restart() { part = nil; parts = []; jobs = []; kept = []; finished = []; isBeginning = true }
+    /// The next picture that is shown. It may still have to be made.
     mutating func next() -> Picture? { finished.isEmpty ? nil : finished.removeFirst() }
+    /// The next one to make. Each can need all that came before.
+    mutating func nextJob() -> HEVCJob? { jobs.isEmpty ? nil : jobs.removeFirst() }
 
     private mutating func take(_ u: Unit) throws(MediaError) {
         let type = u.head >> 9 & 63
@@ -70,7 +74,7 @@ struct HEVCDecoder: ~Copyable {
             if p.isFirst { guard try start(p, type, u.head & 7 - 1) else { return } }
             guard part != nil, let l = looks[p.look], filmData[l.film] == startedData else { return }
             part = p
-            _ = blocks!.decode(u.data, b.position, p, l, lists(p), order: order, tiles)
+            parts.append(HEVCSlice(data: u.data, position: b.position, part: p, look: l, lists: lists(p)))
         default: break
         }
     }
@@ -96,7 +100,7 @@ struct HEVCDecoder: ~Copyable {
         if film == nil || filmData[l.film]! != startedData {
             // Pictures of another film are of no use for this one.
             if !isFresh { empty(); kept = [] }
-            blocks = HEVCBlocks(f); film = f; startedData = filmData[l.film]!
+            film = f; filmNumber += 1; startedData = filmData[l.film]!
         }
         tiles = try l.tiles(f.wide, f.high)
         isShown = p.isShown
@@ -115,8 +119,8 @@ struct HEVCDecoder: ~Copyable {
             if let i { kept[i].isReference = true; kept[i].isLong = isLong; return WideReference(frame: kept[i].frame, order: kept[i].frame.order, isLong: isLong, number: kept[i].number) }
             guard isUsed else { return nil }
             // One that is missing is grey.
-            let l = PictureLayout(width: f.width, height: f.height, border: 80)
-            let g = WideFrame(l, [[UInt16](repeating: 1 << UInt16(f.bits - 1), count: l.size), [UInt16](repeating: 1 << UInt16(f.colorBits - 1), count: l.size / 4), [UInt16](repeating: 1 << UInt16(f.colorBits - 1), count: l.size / 4)], [Settled](repeating: Settled(), count: (f.width + 15) / 16 * ((f.height + 15) / 16)), order: order)
+            let l = f.layout, g = Frame(l, number: 0, order: order)
+            for k in 0..<l.count { let n = l.size(k) / 3; g.add(Band(wide: [UInt16](repeating: 1 << UInt16(f.bits - 1), count: 2 * n) + [UInt16](repeating: 1 << UInt16(f.colorBits - 1), count: n))) }
             let n = freeNumber()
             kept.append(WideKept(frame: g, time: 0, number: n, crop: f.crop, colors: f.colors, bits: SIMD2(f.bits, f.colorBits), isLong: isLong, isWaiting: false))
             return WideReference(frame: g, order: order, isLong: isLong, number: n)
@@ -144,11 +148,11 @@ struct HEVCDecoder: ~Copyable {
     private mutating func finish() {
         guard part != nil, let f = film else { return }
         part = nil
-        blocks!.smooth()
-        var (planes, settled) = blocks!.next()
-        let layout = PictureLayout(width: f.width, height: f.height, border: 80)
-        for c in 0..<3 { layout.extend(&planes[c], isColor: c > 0) }
-        kept.append(WideKept(frame: WideFrame(layout, planes, settled, order: order), time: time, number: freeNumber(), crop: f.crop, colors: f.colors, bits: SIMD2(f.bits, f.colorBits), isWaiting: isShown))
+        count += 1
+        let frame = Frame(f.layout, number: count, order: order)
+        jobs.append(HEVCJob(film: f, filmNumber: filmNumber, frame: frame, order: order, tiles: tiles, parts: parts))
+        parts = []
+        kept.append(WideKept(frame: frame, time: time, number: freeNumber(), crop: f.crop, colors: f.colors, bits: SIMD2(f.bits, f.colorBits), isWaiting: isShown))
         while kept.count(where: { $0.isWaiting }) > f.delay { show() }
     }
     /// Shows the picture that comes first.
@@ -156,7 +160,7 @@ struct HEVCDecoder: ~Copyable {
         guard let i = kept.indices.filter({ kept[$0].isWaiting }).min(by: { kept[$0].frame.order < kept[$1].frame.order }) else { return }
         kept[i].isWaiting = false
         let k = kept[i], l = k.frame.layout
-        finished.append(Picture(width: l.width - k.crop.left - k.crop.right, height: l.height - k.crop.top - k.crop.bottom, time: k.time, colors: k.colors, bits: k.bits[0], frame: .wide(k.frame, k.bits), left: k.crop.left, top: k.crop.top))
+        finished.append(Picture(width: l.width - k.crop.left - k.crop.right, height: l.height - k.crop.top - k.crop.bottom, time: k.time, colors: k.colors, bits: k.bits[0], colorBits: k.bits[1], frame: k.frame, left: k.crop.left, top: k.crop.top))
         if !k.isReference { kept.remove(at: i) }
     }
     private mutating func empty() { while kept.contains(where: { $0.isWaiting }) { show() } }

@@ -16,6 +16,10 @@ film.seek(to: 1200)                                // In units of film.track
 while let picture = try film.next() {
     picture.time; picture.width; picture.pixels()  // Red, green, blue and 255 for each pixel
 }
+try await film.forEach { picture in                // The same on all cores, one picture after the other
+    show(picture)
+    return true                                    // Whether there is to be more
+}
 
 let photo = try Still(bytes)
 let pixels = try await photo.concurrentPixels()    // Upright, with how opaque each pixel is
@@ -36,20 +40,23 @@ let pixels = try await photo.concurrentPixels()    // Upright, with how opaque e
 
 ## How fast it is
 
-On one core of an M4 Pro, unless it says more:
+On an M4 Pro with 12 cores:
 
 | | swift-media | Others |
 |---|---|---|
-| 1920 by 1080, H.264, 9 Mbit/s | 149 pictures a second | FFmpeg on one core, in assembly: 217 |
-| 1920 by 1080, H.265, 1.8 Mbit/s | 375 pictures a second | FFmpeg on one core, in assembly: 490 |
+| 1920 by 1080, H.264, 9 Mbit/s | 109 pictures a second on one core, 845 on all | FFmpeg, in assembly: 220 and 1139 |
+| The same with 44 Mbit/s | 44 and 354 | 70 and 417 |
+| 1920 by 1080, H.265, 2 Mbit/s | 143 and 823 | 373 and 1304 |
 | HEIC, 6016 by 6016 | 0.85 s; 0.11 s on all cores | ImageIO with Apple's hardware: 0.19 s |
 | 2 minutes of MP3 | 72 ms | AudioToolbox: 86 ms |
 | 2 minutes of AAC | 36 ms | AudioToolbox: 35 to 46 ms |
 | 2 minutes of FLAC | 63 ms | AudioToolbox: 90 ms |
 
+Many pictures of a film are made at once. Each follows the ones it is made from as closely as its blocks allow, and gives away what is done in bands of 64 rows, which nobody changes any more. So nothing is shared that could change, and the result is the same on any number of cores, for damaged films too.
+
 ## What is missing
 
-Interlaced H.264, more than 8 bits in H.264 or 10 in H.265, colours for every pixel or every other one, AV1 and AVIF, VP8 and VP9 films, Matroska and WebM, Opus, Vorbis, the upper half of HE-AAC, and all writing but of WAV files. A film is decoded on one core; photos and sound can use all of them.
+Interlaced H.264, more than 8 bits in H.264 or 10 in H.265, colours for every pixel or every other one, AV1 and AVIF, VP8 and VP9 films, Matroska and WebM, Opus, Vorbis, the upper half of HE-AAC, and all writing but of WAV files.
 
 ## Patents
 

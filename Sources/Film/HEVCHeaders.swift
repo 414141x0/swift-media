@@ -99,6 +99,7 @@ struct HEVCFilm {
     var near: [HEVCNear] = [], hasFar = false, far: [(order: Int, isUsed: Bool)] = []
     var hasMotion = false, isStrong = false, hasMore = false
     var colors = PictureColors()
+    var layout: PictureLayout { PictureLayout(width: width, height: height, border: 80, room: 40) }
     var wide: Int { (width + 1 << tree - 1) >> tree }
     var high: Int { (height + 1 << tree - 1) >> tree }
 

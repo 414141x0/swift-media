@@ -76,6 +76,21 @@ func file(_ name: String) throws -> [UInt8] {
             #expect(p.time == all[i].time && p.brightness == all[i].brightness)
         }
     }
+    /// Every number of a picture, and when it is shown.
+    static func content(_ p: Picture) -> [Int] { (0..<3).flatMap { p.fullNumbers($0).map(Int.init) } + [p.time] }
+    @Test(arguments: ["high.mp4", "base.264", "main.mp4", "fine.265"], [1, 3, 12]) func `many cores make the same as one`(_ name: String, _ workers: Int) async throws {
+        var one = try FilmReader(file(name)), many = try FilmReader(file(name)), all: [[Int]] = [], k = 0
+        while let p = try one.next() { all.append(Self.content(p)) }
+        try await many.forEach(workers: workers) { p in #expect(Self.content(p) == all[k]); k += 1; return true }
+        #expect(k == all.count)
+    }
+    @Test func `whoever stops can go on`() async throws {
+        var film = try FilmReader(file("high.mp4")), times: [Int] = [], all: [Int] = []
+        try await film.forEach { all.append($0.time); return true }
+        film.seek(to: 0)
+        while times.count < all.count { let before = times.count; try await film.forEach(workers: 4) { times.append($0.time); return times.count - before < 5 } }
+        #expect(times == all)
+    }
     @Test func `colours are made on one core as on several`() async throws {
         var film = try FilmReader(file("main.mp4"))
         let p = try #require(try film.next()), a = p.pixels()
@@ -100,7 +115,7 @@ func file(_ name: String) throws -> [UInt8] {
 @Suite struct DamageTests {
     /// Whatever is wrong with a file, it is refused or shows something, and nothing stops.
     @Test(arguments: ["tone.mp3", "tone.m4a", "tone.flac", "tone-alac.m4a", "tone.caf", "tone.aiff", "high.mp4", "base.264", "main.mp4", "fine.265", "turned.heic"])
-    func `damaged files do no harm`(_ name: String) throws {
+    func `damaged files do no harm`(_ name: String) async throws {
         let whole = try file(name)
         var x: UInt64 = 0x9E37_79B9_7F4A_7C15
         func random(_ n: Int) -> Int { x ^= x << 13; x ^= x >> 7; x ^= x << 17; return Int(x >> 1) % n }
@@ -109,7 +124,13 @@ func file(_ name: String) throws -> [UInt8] {
             for _ in 0...random(10) { d[round % 3 == 0 ? random(min(400, d.count)) : random(d.count)] = UInt8(random(256)) }
             if round % 4 == 0 { d.removeLast(random(d.count / 2)) }
             if let s = try? SoundFile(d) { _ = s.samples(0..<min(s.count, 20000)) }
-            if Still.canRead(d.span) { _ = try? Still(d).pixels() } else if var f = try? FilmReader(d) { for _ in 0..<20 { _ = try? f.next() } }
+            if Still.canRead(d.span) { _ = try? Still(d).pixels() } else if var f = try? FilmReader(d) {
+                var one: [[Int]] = [], many: [[Int]] = []
+                for _ in 0..<40 { if let p = try? f.next() { one.append(FilmTests.content(p)) } }
+                f.seek(to: 0)
+                try? await f.forEach(workers: 4) { many.append(FilmTests.content($0)); return true }
+                #expect(one.isEmpty || f.track == nil || one.suffix(many.count) == many.suffix(one.count))
+            }
         }
     }
 }

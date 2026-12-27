@@ -11,12 +11,13 @@ private struct Kept {
     var isReference = false, isWaiting = true
 }
 
+/// Finds out what there is to do for each picture, and in which order they are shown. `H264Maker` makes them.
 struct H264Decoder: ~Copyable {
     private var films = [H264Film?](repeating: nil, count: 32), looks = [H264Look?](repeating: nil, count: 256)
-    private var blocks: H264Blocks?, film: H264Film?
-    private var kept: [Kept] = [], finished: [Picture] = []
+    private var film: H264Film?
+    private var kept: [Kept] = [], finished: [Picture] = [], jobs: [H264Job] = []
     // The picture that is decoded.
-    private var part: H264Part?, time = 0, order = 0, count: Int32 = 0
+    private var part: H264Part?, parts: [H264Slice] = [], time = 0, order = 0, count: Int32 = 0
     // What the last ones had.
     private var highOrder = 0, lowOrder = 0, lastNumber = 0, lastOffset = 0, wasReset = false, lastReferenceNumber = 0
     private var isStarted = false
@@ -55,8 +56,11 @@ struct H264Decoder: ~Copyable {
     /// Says that nothing follows.
     mutating func end() { finish(); empty() }
     /// Forgets all pictures, to go on somewhere else.
-    mutating func restart() { part = nil; if blocks != nil { _ = blocks!.next() }; kept = []; finished = []; isStarted = false; highOrder = 0; lowOrder = 0; lastNumber = 0; lastOffset = 0 }
+    mutating func restart() { part = nil; parts = []; jobs = []; kept = []; finished = []; isStarted = false; highOrder = 0; lowOrder = 0; lastNumber = 0; lastOffset = 0 }
+    /// The next picture that is shown. It may still have to be made.
     mutating func next() -> Picture? { finished.isEmpty ? nil : finished.removeFirst() }
+    /// The next one to make. Each can need all that came before.
+    mutating func nextJob() -> H264Job? { jobs.isEmpty ? nil : jobs.removeFirst() }
 
     private mutating func take(_ u: Unit) throws(MediaError) {
         switch u.head & 31 {
@@ -72,8 +76,7 @@ struct H264Decoder: ~Copyable {
             if let q = part, isNew(p, q) { finish() }
             if part == nil { try start(p) } else { part!.marks = p.marks }
             let l = looks[p.look]!
-            // What is damaged is left as it is, and the next part tried.
-            _ = blocks!.decode(u, b.position, p, l, lists(p), order: order)
+            parts.append(H264Slice(unit: u, position: b.position, part: p, look: l, lists: lists(p)))
         case 9: finish()
         default: break
         }
@@ -84,7 +87,7 @@ struct H264Decoder: ~Copyable {
 
     private mutating func start(_ p: H264Part) throws(MediaError) {
         let f = films[looks[p.look]!.film]!
-        if film != f || blocks == nil { empty(); kept = []; blocks = H264Blocks(f) }
+        if film != f { empty(); kept = [] }
         film = f
         let most = 1 << f.frameBits
         if p.isKey { if p.dropsKept { for i in kept.indices { kept[i].isWaiting = false } }; empty(); kept = [] }
@@ -95,7 +98,7 @@ struct H264Decoder: ~Copyable {
             while n != p.frameNumber {
                 if let last = kept.last(where: { $0.isReference }) {
                     count += 1
-                    let g = Frame(last.frame.layout, last.frame.planes, last.frame.motion, number: count, order: last.frame.order)
+                    let g = Frame(last.frame, number: count, order: last.frame.order)
                     slide(before: n)
                     kept.append(Kept(frame: g, time: 0, number: n, isReference: true, isWaiting: false))
                 }
@@ -183,10 +186,6 @@ struct H264Decoder: ~Copyable {
     /// The picture is complete.
     private mutating func finish() {
         guard let p = part, let f = film else { return }
-        blocks!.smooth()
-        var (planes, motion) = blocks!.next()
-        let layout = PictureLayout(width: f.wide * 16, height: f.high * 16)
-        layout.extend(&planes.y, isColor: false); layout.extend(&planes.u, isColor: true); layout.extend(&planes.v, isColor: true)
         part = nil
         count += 1
         var long: Int?, isReset = false
@@ -209,8 +208,11 @@ struct H264Decoder: ~Copyable {
             kept.removeAll { !$0.isReference && !$0.isWaiting }
         } else if p.isReference, !p.isKey { slide(before: p.frameNumber) }
         if p.isKey, p.isLongKey { long = 0 }
+        let orderThen = order
         if isReset { empty(); order = 0; highOrder = 0; lowOrder = 0 }
-        let frame = Frame(layout, planes, motion, number: count, order: order)
+        let frame = Frame(f.layout, number: count, order: order)
+        jobs.append(H264Job(film: f, frame: frame, order: orderThen, isReference: p.isReference, parts: parts))
+        parts = []
         kept.append(Kept(frame: frame, time: time, number: isReset ? 0 : p.frameNumber, long: long, isReference: p.isReference))
         lastNumber = p.frameNumber; wasReset = isReset
         if p.isReference { lastReferenceNumber = isReset ? 0 : p.frameNumber }
@@ -221,7 +223,7 @@ struct H264Decoder: ~Copyable {
         guard let f = film, let i = kept.indices.filter({ kept[$0].isWaiting }).min(by: { kept[$0].frame.order < kept[$1].frame.order }) else { return }
         kept[i].isWaiting = false
         let k = kept[i]
-        finished.append(Picture(width: k.frame.layout.width - 2 * (f.crop.left + f.crop.right), height: k.frame.layout.height - 2 * (f.crop.top + f.crop.bottom), time: k.time, colors: f.colors, bits: 8, frame: .plain(k.frame), left: 2 * f.crop.left, top: 2 * f.crop.top))
+        finished.append(Picture(width: k.frame.layout.width - 2 * (f.crop.left + f.crop.right), height: k.frame.layout.height - 2 * (f.crop.top + f.crop.bottom), time: k.time, colors: f.colors, bits: 8, colorBits: 8, frame: k.frame, left: 2 * f.crop.left, top: 2 * f.crop.top))
         if !k.isReference { kept.remove(at: i) }
     }
     private mutating func empty() { while kept.contains(where: { $0.isWaiting }) { show() } }

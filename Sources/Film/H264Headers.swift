@@ -14,6 +14,7 @@ struct H264Film: Equatable {
     var colors = PictureColors()
     /// What each frequency is multiplied with, in 6 lists of 16 and 2 of 64.
     var matrices: H264Matrices?
+    var layout: PictureLayout { PictureLayout(width: wide * 16, height: high * 16) }
     static func == (a: Self, b: Self) -> Bool { a.wide == b.wide && a.high == b.high && a.references == b.references && a.crop == b.crop && a.colorKind == b.colorKind }
 
     init(_ d: [UInt8]) throws(MediaError) {

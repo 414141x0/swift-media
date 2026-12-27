@@ -37,15 +37,15 @@ enum WideBlocks {
     static let bright: [InlineArray<8, Int16>] = [[0, 0, 0, 64, 0, 0, 0, 0], [-1, 4, -10, 58, 17, -5, 1, 0], [-1, 4, -11, 40, 40, -11, 4, -1], [0, 1, -5, 17, 58, -10, 4, -1]]
     static let color: [InlineArray<8, Int16>] = [[0, 64, 0, 0, 0, 0, 0, 0], [-2, 58, 10, -2, 0, 0, 0, 0], [-4, 54, 16, -2, 0, 0, 0, 0], [-6, 46, 28, -4, 0, 0, 0, 0], [-4, 36, 36, -4, 0, 0, 0, 0], [-4, 28, 46, -6, 0, 0, 0, 0], [-2, 16, 54, -4, 0, 0, 0, 0], [-2, 10, 58, -2, 0, 0, 0, 0]]
 
-    /// Brings pixels from between those of another picture.
-    static func fetch(_ p: [UInt16], _ at: Int, _ stride: Int, _ fx: Int, _ fy: Int, _ w: Int, _ h: Int, _ bits: Int, isColor: Bool, _ out: inout Middle) {
-        if isColor { fetch(p.span.bytes, at, stride, fx, fy, w, h, bits, 4, color[fx], color[fy], &out) } else { fetch(p.span.bytes, at, stride, fx, fy, w, h, bits, 8, bright[fx], bright[fy], &out) }
+    /// Brings pixels from between those of another picture. They become the rows from `first` on.
+    static func fetch(_ p: borrowing [UInt16], _ at: Int, _ stride: Int, _ fx: Int, _ fy: Int, _ w: Int, _ h: Int, _ bits: Int, isColor: Bool, _ first: Int, _ out: inout Middle) {
+        if isColor { fetch(p.span.bytes, at, stride, fx, fy, w, h, bits, 4, color[fx], color[fy], first, &out) } else { fetch(p.span.bytes, at, stride, fx, fy, w, h, bits, 8, bright[fx], bright[fy], first, &out) }
     }
-    @inline(__always) private static func fetch(_ d: RawSpan, _ at: Int, _ stride: Int, _ fx: Int, _ fy: Int, _ w: Int, _ h: Int, _ bits: Int, _ taps: Int, _ cx: InlineArray<8, Int16>, _ cy: InlineArray<8, Int16>, _ out: inout Middle) {
+    @inline(__always) private static func fetch(_ d: RawSpan, _ at: Int, _ stride: Int, _ fx: Int, _ fy: Int, _ w: Int, _ h: Int, _ bits: Int, _ taps: Int, _ cx: InlineArray<8, Int16>, _ cy: InlineArray<8, Int16>, _ first: Int, _ out: inout Middle) {
         let n = (w &+ 7) &>> 3, before = taps / 2 &- 1
         if fx | fy == 0 {
             let up = Int16(14 &- bits)
-            for r in 0..<h { for k in 0..<n { out[(r &* 8 &+ k) & 511] = load(d, at &+ r &* stride &+ k &* 8) &<< up } }
+            for r in 0..<h { for k in 0..<n { out[((r &+ first) &* 8 &+ k) & 511] = load(d, at &+ r &* stride &+ k &* 8) &<< up } }
             return
         }
         /// With eight bits there is room for all of it in 16.
@@ -61,8 +61,8 @@ enum WideBlocks {
         }
         if fx == 0 || fy == 0 {
             let step = fx == 0 ? stride : 1, c = fx == 0 ? cy : cx
-            if bits == 8 { for r in 0..<h { for k in 0..<n { out[(r &* 8 &+ k) & 511] = narrow(at &+ r &* stride &+ k &* 8, step, c) } } }
-            else { for r in 0..<h { for k in 0..<n { out[(r &* 8 &+ k) & 511] = full(at &+ r &* stride &+ k &* 8, step, c) } } }
+            if bits == 8 { for r in 0..<h { for k in 0..<n { out[((r &+ first) &* 8 &+ k) & 511] = narrow(at &+ r &* stride &+ k &* 8, step, c) } } }
+            else { for r in 0..<h { for k in 0..<n { out[((r &+ first) &* 8 &+ k) & 511] = full(at &+ r &* stride &+ k &* 8, step, c) } } }
             return
         }
         // Across first, eight columns at a time, then down.
@@ -74,7 +74,7 @@ enum WideBlocks {
             for r in 0..<h {
                 var s = wide(rows[r & 127]) &* Int32(cy[0])
                 for t in 1..<taps { s &+= wide(rows[(r &+ t) & 127]) &* Int32(cy[t]) }
-                out[(r &* 8 &+ k) & 511] = low(s &>> 6)
+                out[((r &+ first) &* 8 &+ k) & 511] = low(s &>> 6)
             }
         }
     }
@@ -92,7 +92,7 @@ enum WideBlocks {
         }
     }
     /// Takes pixels from another picture as they are. Its rows can be farther apart.
-    static func copy(_ from: [UInt16], _ start: Int, _ rows: Int, _ p: inout [UInt16], _ at: Int, _ stride: Int, _ w: Int, _ h: Int) {
+    static func copy(_ from: borrowing [UInt16], _ start: Int, _ rows: Int, _ p: inout [UInt16], _ at: Int, _ stride: Int, _ w: Int, _ h: Int) {
         let s = from.span.bytes
         var m = p.mutableSpan
         var d = m.mutableBytes

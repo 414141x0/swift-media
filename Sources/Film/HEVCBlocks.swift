@@ -20,13 +20,39 @@ struct Settled {
 /// The numbers of a picture that can be finer than eight bits: brightness, and both colours.
 typealias WidePlanes = InlineArray<3, [UInt16]>
 
-/// A picture that is finished, and that others can be made from.
-final class WideFrame: Sendable {
-    let layout: PictureLayout, planes: WidePlanes, settled: [Settled], order: Int
-    init(_ layout: PictureLayout, _ planes: WidePlanes, _ settled: [Settled], order: Int) { self.layout = layout; self.planes = planes; self.settled = settled; self.order = order }
-}
 /// A picture that others are made from, as a part of a picture sees it.
-struct WideReference { let frame: WideFrame, order: Int, isLong: Bool, number: Int8 }
+struct WideReference { let frame: Frame, order: Int, isLong: Bool, number: Int8 }
+
+/// One part of a picture, and all that is needed to read it.
+struct HEVCSlice: Sendable { let data: [UInt8], position: Int, part: HEVCPart, look: HEVCLook, lists: [[WideReference]] }
+/// All that is needed to make a picture.
+struct HEVCJob: Sendable {
+    /// The number is another for each film.
+    let film: HEVCFilm, filmNumber: Int, frame: Frame, order: Int, tiles: (columns: [Int], rows: [Int]), parts: [HEVCSlice]
+}
+
+/// Makes one picture after the other.
+struct HEVCMaker: ~Copyable {
+    private var blocks: HEVCBlocks?, filmNumber = -1, job: HEVCJob?, next = 0
+    mutating func begin(_ j: HEVCJob) {
+        if blocks == nil || filmNumber != j.filmNumber { blocks = HEVCBlocks(j.film); filmNumber = j.filmNumber }
+        blocks!.begin(j.frame)
+        job = j; next = 0
+    }
+    mutating func goOn() -> Progress {
+        guard let j = job else { return .done }
+        while true {
+            // What is damaged is left as it is, and the next part tried.
+            switch blocks!.goOn() { case .done: break; case let p: return p }
+            if next == j.parts.count { break }
+            blocks!.begin(j.parts[next], order: j.order, j.tiles)
+            next += 1
+        }
+        blocks!.finish()
+        job = nil
+        return .more
+    }
+}
 
 /// How the pixels of a large block are changed at last: by their brightness, or where they are darker or brighter than their neighbours.
 struct Softening {
@@ -60,11 +86,23 @@ struct HEVCBlocks: ~Copyable {
     /// Whether any pixels are corrected, and whether any must stay as they are.
     var hasSoftening = false, hasKept = false
 
+    // The picture that is made: how many of the largest blocks in each row are done, how many rows are, are smooth, and corrected, and how many
+    // bands are out.
+    private var frame: Frame?, rowCounts: [Int], rowsDone = 0, rowsSmooth = 0, rowsCorrected = 0, bandsOut = 0
+    /// Rows as they were before they were corrected, with one above and below, for each plane, and which row of blocks that is.
+    var uncorrected: WidePlanes = [[], [], []], uncorrectedRow = InlineArray<3, Int>(repeating: -2)
+
     // The part that is read.
+    private var isPartDone = true, turn = 0, isBeginning = true, isFresh = false
+    /// Whether the largest block has begun, and how things were then. If it needs something of another picture that isn't there yet, it is read
+    /// once more.
+    private var isTreeBegun = false, readerThen: Arithmetic, scalesThen = (0, 0, false), missing: (frame: Frame, band: Int)?
     var reader: Arithmetic
     private var part: HEVCPart!, look: HEVCLook!, partNumber: Int32 = -1, lists: [[WideReference]] = [[], []], now = 0
     private var rowStates = InlineArray<512, UInt8>(repeating: 0), endStates = InlineArray<512, UInt8>(repeating: 0)
-    private var earlier: WideFrame?, isAllBefore = false
+    /// How many bands of each picture in the lists are known to be there, and the numbers of those that were used already.
+    private var known = InlineArray<32, Int>(repeating: 0), pixels: [[UInt16]] = [], motionThen: [Settled] = [], motionBand = -1
+    private var earlier: Frame?, isAllBefore = false
     /// What frequencies are multiplied with, by size and kind, if not all with the same.
     private var factors: [[UInt8]] = []
     // The largest block that is read, and what of it is known.
@@ -81,12 +119,13 @@ struct HEVCBlocks: ~Copyable {
         film = f
         wide = f.wide; high = f.high
         wide4 = wide << (f.tree - 2); high4 = high << (f.tree - 2)
-        layout = PictureLayout(width: f.width, height: f.height, border: 80); colorLayout = layout.colorStride
+        layout = f.layout; colorLayout = layout.colorStride
         planes = [[UInt16](repeating: 0, count: layout.size), [UInt16](repeating: 1 << UInt16(f.colorBits - 1), count: layout.size / 4), [UInt16](repeating: 1 << UInt16(f.colorBits - 1), count: layout.size / 4)]
         let n = wide4 * high4
         notes = [UInt8](repeating: 0, count: n); edges = notes; modes = notes; scales = [Int8](repeating: 0, count: n); moved = [Moved](repeating: Moved(), count: n)
         partOf = [Int32](repeating: -1, count: wide * high); tileOf = partOf; softenings = [Softening](repeating: Softening(), count: wide * high)
-        reader = Arithmetic([])
+        reader = Arithmetic([]); readerThen = Arithmetic([])
+        rowCounts = [Int](repeating: 0, count: high)
         func scans(_ n: Int) -> InlineArray<64, UInt8> {
             var all = InlineArray<64, UInt8>(repeating: 0)
             let d = HEVCMatrices.diagonal(n)
@@ -95,83 +134,168 @@ struct HEVCBlocks: ~Copyable {
         }
         scan4 = scans(4); scan2 = scans(2); scan8 = scans(8)
     }
-    /// Gives away the picture that is done, and begins another.
-    mutating func next() -> (WidePlanes, [Settled]) {
-        var p: WidePlanes = [[UInt16](repeating: 0, count: layout.size), [UInt16](repeating: 1 << UInt16(film.colorBits - 1), count: layout.size / 4), [UInt16](repeating: 1 << UInt16(film.colorBits - 1), count: layout.size / 4)]
-        swap(&p, &planes)
-        let w = (film.width + 15) / 16, h = (film.height + 15) / 16
-        var settled = [Settled](repeating: Settled(), count: w * h)
-        for y in 0..<h {
+    // MARK: - A picture
+
+    /// Begins a picture.
+    mutating func begin(_ f: Frame) {
+        frame = f
+        for i in notes.indices { notes[i] = 0 }
+        for i in edges.indices { edges[i] = 0 }
+        for i in partOf.indices { partOf[i] = -1; softenings[i] = Softening() }
+        for i in rowCounts.indices { rowCounts[i] = 0 }
+        looks.removeAll(keepingCapacity: true); hasSoftening = false; hasKept = false; partNumber = -1
+        rowsDone = 0; rowsSmooth = 0; rowsCorrected = 0; bandsOut = 0; isPartDone = true; missing = nil
+        uncorrectedRow = InlineArray(repeating: -2)
+    }
+    /// One of the largest blocks is complete. Returns whether another band is.
+    private mutating func settle() -> Bool {
+        if isFresh { rowCounts[treeY] += 1 }
+        while rowsDone < high, rowCounts[rowsDone] == wide { rowsDone += 1 }
+        return smooth(rowsDone == high ? high : rowsDone - 1)
+    }
+    /// Smooths and corrects rows of blocks, as far as those below them are there, and shows them.
+    private mutating func smooth(_ rows: Int) -> Bool {
+        guard rowsSmooth < rows else { return false }
+        while rowsSmooth < rows { smoothRow(rowsSmooth); rowsSmooth += 1 }
+        // The last pixels of a row are smoothed with the next one.
+        let count = rowsSmooth == high ? high : rowsSmooth - 1
+        while rowsCorrected < count { if hasSoftening { correctRow(rowsCorrected) }; rowsCorrected += 1 }
+        return show(rowsSmooth == high ? layout.height : film.hasSoft ? rowsCorrected << film.tree : rowsSmooth << film.tree - 4)
+    }
+    /// Shows what is left. What is missing is black.
+    mutating func finish() {
+        if rowsDone < high {
+            for t in 0..<wide * high where partOf[t] < 0 {
+                let n = 1 << film.tree, x = t % wide * n, y = t / wide * n
+                for c in 0..<3 {
+                    let half = c > 0 ? 1 : 0, stride = c > 0 ? colorLayout : layout.stride, start = c > 0 ? layout.colorStart : layout.start, v: UInt16 = c > 0 ? 1 << UInt16(film.colorBits - 1) : 0
+                    for j in y >> half..<min(y + n, layout.height) >> half { for i in x >> half..<min(x + n, layout.width) >> half { planes[c][start + j * stride + i] = v } }
+                }
+            }
+        }
+        _ = smooth(high)
+        frame = nil
+    }
+    /// Gives away the bands that are complete with the first rows of pixels.
+    private mutating func show(_ rows: Int) -> Bool {
+        let before = bandsOut
+        while bandsOut < layout.count, rows >= min((bandsOut + 1) * layout.high, layout.height) {
+            var all: [UInt16] = []
+            all.reserveCapacity(layout.size(bandsOut))
+            for c in 0..<3 { layout.add(bandsOut, &planes[c], isColor: c > 0, to: &all) }
+            frame!.add(Band(wide: all, settled: settled(bandsOut)))
+            bandsOut += 1
+        }
+        return bandsOut > before
+    }
+    /// Where the blocks of a band came from, for later pictures.
+    private mutating func settled(_ band: Int) -> [Settled] {
+        guard film.hasMotion else { return [] }
+        let w = (film.width + 15) / 16, first = band * layout.high / 16, end = min(first + layout.high / 16, (film.height + 15) / 16)
+        var all = [Settled](repeating: Settled(), count: w * (end - first))
+        for y in first..<end {
             for x in 0..<w {
                 let m = moved[y * 4 * wide4 + x * 4], k = partOf[((y * 16) >> film.tree) * wide + (x * 16) >> film.tree]
                 guard k >= 0, notes[y * 4 * wide4 + x * 4] & 3 == 1 else { continue }
                 var s = Settled(v: m.v)
                 for l in 0..<2 where m.places[l] >= 0 { let i = l * 16 + Int(m.places[l]) & 15; s.orders[l] = looks[Int(k)].orders[i]; s.kinds[l] = looks[Int(k)].kinds[i] }
-                settled[y * w + x] = s
+                all[(y - first) * w + x] = s
             }
         }
-        for i in notes.indices { notes[i] = 0 }
-        for i in edges.indices { edges[i] = 0 }
-        for i in partOf.indices { partOf[i] = -1; softenings[i] = Softening() }
-        looks.removeAll(keepingCapacity: true); hasSoftening = false; hasKept = false; partNumber = -1
-        return (p, settled)
+        return all
     }
 
     // MARK: - A part of a picture
 
-    /// Reads all blocks of a part. Returns false if it is damaged.
-    mutating func decode(_ data: [UInt8], _ position: Int, _ p: HEVCPart, _ l: HEVCLook, _ lists: [[WideReference]], order now: Int, _ tiles: (columns: [Int], rows: [Int])) -> Bool {
+    /// Begins a part.
+    mutating func begin(_ s: HEVCSlice, order now: Int, _ tiles: (columns: [Int], rows: [Int])) {
+        let p = s.part, l = s.look, lists = s.lists
         part = p; look = l; self.now = now
+        isPartDone = true
         if p.isFirst || order.isEmpty || columns != tiles.columns || rows != tiles.rows { setTiles(tiles) }
         if !p.isContinued {
             // Without any pictures to be made from, there is nothing to begin with.
-            guard p.kind == .whole || lists[0].count == p.counts[0] && lists[1].count == p.counts[1] else { return false }
+            guard p.kind == .whole || lists[0].count == p.counts[0] && lists[1].count == p.counts[1] else { return }
             self.lists = lists
             partNumber += 1
             var s = PartLook(isSharp: p.isSharp, beta: p.beta, limit: p.limit, joins: p.joins, joinsTiles: l.joinsTiles, colorOffsets: l.colorOffsets, orders: InlineArray(repeating: 0), kinds: InlineArray(repeating: -1))
             hasKept = hasKept || l.canBypass || film.isPlainKept
             for k in 0..<2 { for (i, r) in lists[k].enumerated().prefix(16) { s.orders[k * 16 + i] = Int32(r.order); s.kinds[k * 16 + i] = r.isLong ? 1 : 0 } }
-                looks.append(s)
+            looks.append(s)
             isAllBefore = lists.allSatisfy { $0.allSatisfy { $0.order <= now } }
+            for i in 0..<32 { known[i] = 0 }
+            pixels.removeAll(keepingCapacity: true)
+            for _ in 0..<(16 + lists[1].count) * layout.count { pixels.append([]) }
+            motionBand = -1
             earlier = p.hasMotion && p.kind != .whole ? lists[p.isMotionFromFirst ? 0 : 1][p.motionPlace].frame : nil
             factors = []
             if film.hasMatrices, let m = l.matrices ?? film.matrices {
                 for size in 2..<6 { for kind in 0..<6 { let n = 1 << size; factors.append((0..<n * n).map { UInt8(m.factor(size, size == 5 ? kind / 3 * 3 : kind, $0 % n, $0 / n)) }) } }
             }
         }
-        guard partNumber >= 0, p.start < order.count else { return false }
+        guard partNumber >= 0, p.start < order.count else { return }
         scaleSize = film.tree - (l.hasScales ? l.scaleDepth : 0)
-        reader = Arithmetic(data)
-        reader.start(at: position / 8)
-        var t = turnOf[p.start], isBeginning = true
-        while true {
-            tree = order[t]; treeX = tree % wide; treeY = tree / wide
-            let isTile = t == 0 || tileOf[order[t - 1]] != tileOf[tree], isRow = l.isRowByRow && columns.contains(treeX)
-            if partOf[tree] >= 0 {
-                // It comes again, which only happens in damaged films. Nothing of it is known any more.
-                let n = 1 << (film.tree - 2), from = treeY * n * wide4 + treeX * n
-                for y in 0..<n { for x in 0..<n { notes[from + y * wide4 + x] = 0 } }
+        reader = Arithmetic(s.data)
+        reader.start(at: s.position / 8)
+        turn = turnOf[p.start]; isBeginning = true; isTreeBegun = false; isPartDone = false
+    }
+    /// Goes on until the part ends, another band is done, or something of another picture is missing.
+    mutating func goOn() -> Progress {
+        while !isPartDone {
+            if !isTreeBegun { beginTree() }
+            // How things had moved in another picture has to be known.
+            if let e = earlier { let k = e.layout.band((treeY + 1) << film.tree - 1); if e.count <= k { return .waits(e, k) } }
+            readSoftening(part)
+            guard cut(treeX << film.tree, treeY << film.tree, film.tree, 0) else {
+                forgetTree()
+                if let m = missing {
+                    missing = nil
+                    reader = readerThen; (scale, usualScale, isScaleRead) = scalesThen
+                    return .waits(m.frame, m.band)
+                }
+                if isFresh { partOf[tree] = -1 }
+                isPartDone = true
+                break
             }
-            partOf[tree] = partNumber
-            if isTile { begin(p, l) } else if isRow {
-                // What was learned after the second block of the row above, if that is there.
-                let above = tree - wide + 1
-                if treeY > 0, treeX + 1 < wide, partOf[above] == partNumber, tileOf[above] == tileOf[tree] { reader.states = rowStates } else { begin(p, l) }
-            } else if isBeginning { if p.isContinued { reader.states = endStates } else { begin(p, l) } }
-            if isTile || isRow || isBeginning && !p.isContinued { scale = p.scale }
-            isBeginning = false
-            readSoftening(p)
-            guard cut(treeX << film.tree, treeY << film.tree, film.tree, 0) else { return false }
-            let isEnd = reader.isEnd()
-            if l.isRowByRow, treeX > 0, columns.contains(treeX - 1) { rowStates = reader.states }
-            t += 1
-            if isEnd { if l.canContinue { endStates = reader.states }; return true }
-            guard t < order.count, !reader.isShort else { return false }
-            if tileOf[order[t]] != tileOf[tree] || l.isRowByRow && columns.contains(order[t] % wide) {
-                guard reader.isEnd() else { return false }
-                reader.start(at: reader.byte)
-            }
+            isTreeBegun = false
+            let isMore = settle()
+            isPartDone = !advance()
+            if isMore { return .more }
         }
+        return .done
+    }
+    /// Goes to the next one of the largest blocks. Returns false if there is none in this part.
+    private mutating func advance() -> Bool {
+        let isEnd = reader.isEnd()
+        if look.isRowByRow, treeX > 0, columns.contains(treeX - 1) { rowStates = reader.states }
+        turn += 1
+        if isEnd { if look.canContinue { endStates = reader.states }; return false }
+        guard turn < order.count, !reader.isShort else { return false }
+        if tileOf[order[turn]] != tileOf[tree] || look.isRowByRow && columns.contains(order[turn] % wide) {
+            guard reader.isEnd() else { return false }
+            reader.start(at: reader.byte)
+        }
+        return true
+    }
+    private mutating func beginTree() {
+        tree = order[turn]; treeX = tree % wide; treeY = tree / wide
+        let isTile = turn == 0 || tileOf[order[turn - 1]] != tileOf[tree], isRow = look.isRowByRow && columns.contains(treeX)
+        isFresh = partOf[tree] < 0
+        // It comes again, which only happens in damaged films. Nothing of it is known any more.
+        if !isFresh { forgetTree() }
+        partOf[tree] = partNumber
+        if isTile { begin(part, look) } else if isRow {
+            // What was learned after the second block of the row above, if that is there.
+            let above = tree - wide + 1
+            if treeY > 0, treeX + 1 < wide, partOf[above] == partNumber, tileOf[above] == tileOf[tree] { reader.states = rowStates } else { begin(part, look) }
+        } else if isBeginning { if part.isContinued { reader.states = endStates } else { begin(part, look) } }
+        if isTile || isRow || isBeginning && !part.isContinued { scale = part.scale }
+        isBeginning = false; isTreeBegun = true
+        readerThen = reader; scalesThen = (scale, usualScale, isScaleRead)
+    }
+    private mutating func forgetTree() {
+        let n = 1 << (film.tree - 2), from = treeY * n * wide4 + treeX * n
+        for y in 0..<n { for x in 0..<n { notes[from + y * wide4 + x] = 0; edges[from + y * wide4 + x] = 0 } }
     }
     private mutating func setTiles(_ t: (columns: [Int], rows: [Int])) {
         columns = t.columns; rows = t.rows
@@ -589,6 +713,13 @@ struct HEVCBlocks: ~Copyable {
             guard Int(m.places[l]) < lists[l].count else { return nil }
             m.pictures[l] = lists[l][Int(m.places[l])].number
         }
+        for l in 0..<2 where m.places[l] >= 0 {
+            let n = (l << 4 + Int(m.places[l])) & 31, k = layout.band(y + h + Int(m.v[l * 2 + 1]) >> 2 + 4)
+            if k < known[n] { continue }
+            let f = lists[l][Int(m.places[l])].frame
+            known[n] = f.count
+            if k >= known[n] { missing = (f, k); return nil }
+        }
         let from = at4(x, y)
         for j in 0..<h / 4 { for i in 0..<w / 4 { moved[from + j * wide4 + i] = m } }
         markDone(x, y, w, h)
@@ -655,7 +786,10 @@ struct HEVCBlocks: ~Copyable {
         guard let frame = earlier, place < lists[l].count else { return nil }
         let r = lists[l][place], wide16 = (film.width + 15) / 16
         func at(_ a: Int, _ b: Int) -> V? {
-            let s = frame.settled[(b >> 4) * wide16 + a >> 4]
+            let band = frame.layout.band(b), i = (b >> 4 - band * frame.layout.high / 16) * wide16 + a >> 4
+            if band != motionBand { motionBand = band; motionThen = frame.band(band).settled }
+            guard i < motionThen.count else { return nil }
+            let s = motionThen[i]
             if s.kinds[0] < 0, s.kinds[1] < 0 { return nil }
             let k = s.kinds[0] < 0 ? 1 : s.kinds[1] < 0 ? 0 : isAllBefore ? l : part.isMotionFromFirst ? 1 : 0
             if (s.kinds[k] == 1) != r.isLong { return nil }
@@ -712,15 +846,24 @@ struct HEVCBlocks: ~Copyable {
             let stride = c == 0 ? layout.stride : colorLayout, at = c == 0 ? layout.start &+ y &* stride &+ x : layout.colorStart &+ y / 2 &* stride &+ x / 2
             if !isBoth, !isWeighed {
                 // Whole pixels are only copied.
-                let l = m.places[0] >= 0 ? 0 : 1, f = lists[l][Int(m.places[l])].frame, v = V(m.v[l * 2], m.v[l * 2 + 1])
+                let l = m.places[0] >= 0 ? 0 : 1, v = V(m.v[l * 2], m.v[l * 2 + 1])
                 if (v.x | v.y) & (c == 0 ? 3 : 7) == 0 {
-                    WideBlocks.copy(f.planes[c], Self.source(f.layout, c, v, x, y), stride, &planes[c], at, stride, c == 0 ? w : w / 2, c == 0 ? h : h / 2)
+                    let half = c == 0 ? 0 : 1, ch = h >> half
+                    for r in Swift.stride(from: 0, to: ch, by: 32 >> half) {
+                        let n = min(ch - r, 32 >> half), (k, i) = source(l << 4 + Int(m.places[l]), c, v, x, y + r << half, n)
+                        WideBlocks.copy(pixels[k], i, stride, &planes[c], at + r * stride, stride, w >> half, n)
+                    }
                     continue
                 }
             }
             for l in 0..<2 where m.places[l] >= 0 {
-                let f = lists[l][Int(m.places[l])].frame, v = V(m.v[l * 2], m.v[l * 2 + 1])
-                if l == 0 || !isBoth { Self.bring(f, c, v, x, y, w, h, c == 0 ? film.bits : film.colorBits, &first) } else { Self.bring(f, c, v, x, y, w, h, c == 0 ? film.bits : film.colorBits, &second) }
+                let v = V(m.v[l * 2], m.v[l * 2 + 1]), half = c == 0 ? 0 : 1, ch = h >> half, bits = c == 0 ? film.bits : film.colorBits, mask: Int16 = c == 0 ? 3 : 7
+                // No more rows at once than bands have of those before them.
+                for r in Swift.stride(from: 0, to: ch, by: 32 >> half) {
+                    let n = min(ch - r, 32 >> half), (k, i) = source(l << 4 + Int(m.places[l]), c, v, x, y + r << half, n)
+                    if l == 0 || !isBoth { WideBlocks.fetch(pixels[k], i, stride, Int(v.x & mask), Int(v.y & mask), w >> half, n, bits, isColor: c > 0, r, &first) }
+                    else { WideBlocks.fetch(pixels[k], i, stride, Int(v.x & mask), Int(v.y & mask), w >> half, n, bits, isColor: c > 0, r, &second) }
+                }
             }
             let cw = c == 0 ? w : w / 2, ch = c == 0 ? h : h / 2, bits = c == 0 ? film.bits : film.colorBits
             if isWeighed {
@@ -729,14 +872,19 @@ struct HEVCBlocks: ~Copyable {
             } else { WideBlocks.put(&first, &second, isBoth: isBoth, &planes[c], at, stride, cw, ch, bits) }
         }
     }
-    private static func bring(_ f: WideFrame, _ c: Int, _ v: V, _ x: Int, _ y: Int, _ w: Int, _ h: Int, _ bits: Int, _ out: inout Middle) {
-        let l = f.layout, i = source(l, c, v, x, y)
-        if c == 0 { WideBlocks.fetch(f.planes[0], i, l.stride, Int(v.x) & 3, Int(v.y) & 3, w, h, bits, isColor: false, &out) }
-        else { WideBlocks.fetch(f.planes[c], i, l.colorStride, Int(v.x) & 7, Int(v.y) & 7, w / 2, h / 2, bits, isColor: true, &out) }
-    }
-    /// Where a block begins that moved. Farther outside of a picture than this, all pixels are the same.
-    private static func source(_ l: PictureLayout, _ c: Int, _ v: V, _ x: Int, _ y: Int) -> Int {
-        if c == 0 { return l.start &+ min(max(y &+ Int(v.y) &>> 2, -72), l.height &+ 8) &* l.stride &+ min(max(x &+ Int(v.x) &>> 2, -72), l.width &+ 8) }
-        return l.colorStart &+ min(max(y / 2 &+ Int(v.y) &>> 3, -36), l.height / 2 &+ 4) &* l.colorStride &+ min(max(x / 2 &+ Int(v.x) &>> 3, -36), l.width / 2 &+ 4)
+    /// Where some rows of a block begin that moved: in which band of a picture in the lists, and where in it. Farther outside of a picture than
+    /// this, all pixels are the same.
+    private mutating func source(_ n: Int, _ c: Int, _ v: V, _ x: Int, _ y: Int, _ rows: Int) -> (band: Int, at: Int) {
+        let l = layout, k: Int, at: Int
+        if c == 0 {
+            let row = min(max(y &+ Int(v.y) &>> 2, -36), l.height &+ 4)
+            k = l.band(row &+ rows &+ 3); at = row &* l.stride &+ min(max(x &+ Int(v.x) &>> 2, -72), l.width &+ 8)
+        } else {
+            let row = min(max(y / 2 &+ Int(v.y) &>> 3, -18), l.height / 2 &+ 2)
+            k = l.band(2 &* (row &+ rows &+ 1)); at = row &* l.colorStride &+ min(max(x / 2 &+ Int(v.x) &>> 3, -36), l.width / 2 &+ 4)
+        }
+        let i = n &* l.count &+ k
+        if pixels[i].isEmpty { pixels[i] = lists[n &>> 4][n & 15].frame.band(k).wide }
+        return (i, l.start(c, k) &+ at)
     }
 }

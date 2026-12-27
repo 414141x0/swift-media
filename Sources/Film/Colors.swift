@@ -37,33 +37,28 @@ extension Picture {
         }
     }
     private func rows(_ range: Range<Int>) -> [UInt8] {
-        switch frame {
-        case .plain(let f):
-            let l = f.layout
-            return rows(range, f.planes.y, f.planes.u, f.planes.v, l, 8) { d, i in SIMD8(truncatingIfNeeded: d.load(fromByteOffset: i, as: SIMD8<UInt8>.self)) }
-        case .wide(let f, let bits):
-            return rows(range, f.planes[0], f.planes[1], f.planes[2], f.layout, bits[0]) { d, i in d.load(fromByteOffset: i &* 2, as: SIMD8<Int16>.self) }
-        }
+        if frame.band(0).wide.isEmpty { return rows(range, { $0.bytes }) { d, i in SIMD8(truncatingIfNeeded: d.load(fromByteOffset: i, as: SIMD8<UInt8>.self)) } }
+        return rows(range, { $0.wide }) { d, i in d.load(fromByteOffset: i &* 2, as: SIMD8<Int16>.self) }
     }
-    @inline(__always) private func rows<T: ConvertibleToBytes>(_ range: Range<Int>, _ ys: [T], _ us: [T], _ vs: [T], _ l: PictureLayout, _ bits: Int, _ load: (borrowing RawSpan, Int) -> SIMD8<Int16>) -> [UInt8] {
+    @inline(__always) private func rows<T: ConvertibleToBytes>(_ range: Range<Int>, _ numbers: (Band) -> [T], _ load: (borrowing RawSpan, Int) -> SIMD8<Int16>) -> [UInt8] {
         typealias I = SIMD8<Int32>
-        let mix = Mix(colors, bits, isLarge: height >= 720), w = width, stride = l.stride, colorStride = l.colorStride, middle = Int32(1 << (bits - 1) * 8), cw = (left & 1 + w + 1) >> 1
+        let mix = Mix(colors, bits, isLarge: height >= 720), w = width, middle = Int32(1 << (bits - 1) * 8), cw = (left & 1 + w + 1) >> 1
         // One row of colours, from two that are above and below each other, with room behind it.
         var u = [Int16](repeating: 0, count: cw + 24), v = u, out = [UInt8](repeating: 0, count: range.count * w * 4 + 32)
-        let half = I(repeating: 8192), white = I(repeating: 255), clear = SIMD8<UInt32>(repeating: 0xFF00_0000), rowsOfColor = l.height / 2
+        let half = I(repeating: 8192), white = I(repeating: 255), clear = SIMD8<UInt32>(repeating: 0xFF00_0000), rowsOfColor = frame.layout.height / 2
         for r in range {
             let row = top + r, a = min(row >> 1, rowsOfColor - 1), b = min(max(row & 1 == 0 ? a - 1 : a + 1, 0), rowsOfColor - 1)
-            func blend(_ p: [T], _ to: inout [Int16]) {
-                let s = p.span.bytes, near = l.colorStart + a * colorStride + left >> 1, far = l.colorStart + b * colorStride + left >> 1
+            func blend(_ plane: Int, _ to: inout [Int16]) {
+                let (p, i) = frame.row(plane, a), (q, j) = frame.row(plane, b), ps = numbers(p), qs = numbers(q), s = ps.span.bytes, t = qs.span.bytes, near = i + left >> 1, far = j + left >> 1
                 var m = to.mutableSpan
                 do {
                     var d = m.mutableBytes, x = 0
-                    while x < cw { d.storeBytes(of: load(s, near &+ x) &* 3 &+ load(s, far &+ x), toByteOffset: x &* 2, as: SIMD8<Int16>.self); x &+= 8 }
+                    while x < cw { d.storeBytes(of: load(s, near &+ x) &* 3 &+ load(t, far &+ x), toByteOffset: x &* 2, as: SIMD8<Int16>.self); x &+= 8 }
                 }
                 for k in cw..<cw + 9 { m[k] = m[cw - 1] }
             }
-            blend(us, &u); blend(vs, &v)
-            let ySpan = ys.span.bytes, uSpan = u.span.bytes, vSpan = v.span.bytes, at = l.start + row * stride + left, to = (r - range.lowerBound) * w * 4
+            blend(1, &u); blend(2, &v)
+            let (band, start) = frame.row(0, row), ys = numbers(band), ySpan = ys.span.bytes, uSpan = u.span.bytes, vSpan = v.span.bytes, at = start + left, to = (r - range.lowerBound) * w * 4
             var m = out.mutableSpan
             var d = m.mutableBytes, x = 0
             /// Eight colours for eight pixels, of which every other lies between two.

@@ -3,6 +3,7 @@
 
 public import MediaBits
 public import Movies
+import _Concurrency
 
 /// Decodes the pictures of a film in the order in which they are shown.
 public struct FilmReader: ~Copyable {
@@ -13,6 +14,7 @@ public struct FilmReader: ~Copyable {
     private var plain: H264Decoder?, wide: HEVCDecoder?
     /// What is decoded at once, if there is no track.
     private let units: [Range<Int>]
+    private var maker = FilmMaker()
     private var nextSample = 0, from = Int.min, shown = 0
 
     /// - Parameters:
@@ -47,24 +49,78 @@ public struct FilmReader: ~Copyable {
     /// The next picture, or nothing at the end.
     public mutating func next() throws(MediaError) -> Picture? {
         while true {
-            if var p = plain != nil ? plain!.next() : wide!.next() {
-                if track == nil { p.time = shown; shown += 1 }
-                if p.time >= from { return p } else { continue }
-            }
-            let count = track?.samples.count ?? units.count
-            if nextSample > count { return nil }
-            defer { nextSample += 1 }
-            if nextSample == count { if plain != nil { plain!.end() } else { wide!.end() }; continue }
-            let d = data.span.bytes
-            guard let track else {
-                let u = d.extracting(units[nextSample])
-                if plain != nil { try plain!.decode(unit: u, time: 0) } else { try wide!.decode(unit: u, time: 0) }
-                continue
-            }
-            let s = track.samples[nextSample]
-            guard s.offset >= 0, s.size >= 0, s.offset + s.size <= d.byteCount else { continue }
-            let u = d.extracting(s.offset..<s.offset + s.size)
-            if plain != nil { try plain!.decode(u, time: s.shown) } else { try wide!.decode(u, time: s.shown) }
+            let p = plan()
+            while let j = nextJob() { maker.make(j) }
+            if let p { return p }
+            if try !readOn() { return nil }
         }
+    }
+    /// Makes the pictures that follow on several cores, and gives them away one after the other.
+    ///
+    /// Many are in work at the same time, each as far behind the ones it is made from as it has to be. While `body` takes its time, nothing
+    /// more is begun than `ahead` pictures. What is damaged is left out, and only if nothing can be seen at all is there an error.
+    /// - Parameters:
+    ///   - workers: How many pictures are made at once.
+    ///   - ahead: How many pictures can be waiting to be taken.
+    ///   - body: Returns whether it wants more.
+    public mutating func forEach(workers: Int = 8, ahead: Int? = nil, _ body: (Picture) async throws -> Bool) async throws {
+        let queue = FilmQueue(), most = ahead ?? workers + 2
+        try await withThrowingDiscardingTaskGroup { group in
+            for _ in 0..<max(workers, 1) {
+                group.addTask {
+                    var maker = FilmMaker()
+                    while let j = await queue.next() { await maker.makeConcurrently(j, j.frame) }
+                }
+            }
+            // The next pictures to be shown, of which the first ones may be done.
+            var next: [Picture] = [], isEnd = false, first: MediaError?, count = 0, last = max(from, 1) - 1
+            // Whoever stops early can go on with the picture after that.
+            defer { if !isEnd || !next.isEmpty { seek(to: last + 1) } }
+            do {
+                while !Task.isCancelled {
+                    while !isEnd, next.count < most {
+                        if let p = plan() { next.append(p) } else {
+                            do throws(MediaError) { if try !readOn() { isEnd = true } } catch { if first == nil { first = error } }
+                        }
+                        while let j = nextJob() { await queue.add(j) }
+                    }
+                    guard !next.isEmpty else { break }
+                    let p = next.removeFirst()
+                    last = p.time; count += 1
+                    await p.frame.wait(for: p.frame.layout.count - 1)
+                    if try await !body(p) { break }
+                }
+                if count == 0, let first { throw first }
+            } catch { await queue.close(); throw error }
+            await queue.close()
+        }
+    }
+
+    private mutating func nextJob() -> FilmJob? { plain != nil ? plain!.nextJob().map { .h264($0) } : wide!.nextJob().map { .hevc($0) } }
+    /// The next picture to be shown of those that were read. It may still have to be made.
+    private mutating func plan() -> Picture? {
+        while var p = plain != nil ? plain!.next() : wide!.next() {
+            if track == nil { p.time = shown; shown += 1 }
+            if p.time >= from { return p }
+        }
+        return nil
+    }
+    /// Reads what comes next. Returns false at the end.
+    private mutating func readOn() throws(MediaError) -> Bool {
+        let count = track?.samples.count ?? units.count
+        if nextSample > count { return false }
+        defer { nextSample += 1 }
+        if nextSample == count { if plain != nil { plain!.end() } else { wide!.end() }; return true }
+        let d = data.span.bytes
+        guard let track else {
+            let u = d.extracting(units[nextSample])
+            if plain != nil { try plain!.decode(unit: u, time: 0) } else { try wide!.decode(unit: u, time: 0) }
+            return true
+        }
+        let s = track.samples[nextSample]
+        guard s.offset >= 0, s.size >= 0, s.offset + s.size <= d.byteCount else { return true }
+        let u = d.extracting(s.offset..<s.offset + s.size)
+        if plain != nil { try plain!.decode(u, time: s.shown) } else { try wide!.decode(u, time: s.shown) }
+        return true
     }
 }

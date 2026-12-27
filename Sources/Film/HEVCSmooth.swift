@@ -1,24 +1,24 @@
 // Film/HEVCSmooth.swift
-// Makes the edges between blocks softer where they would be seen, and corrects pixels, once a picture is complete.
+// Makes the edges between blocks softer where they would be seen, and corrects pixels, a row of the largest blocks at a time.
 
 extension HEVCBlocks {
     private typealias S = SIMD4<Int32>
 
-    mutating func smooth() {
-        let count = film.colorKind > 0 ? 3 : 1
-        if looks.contains(where: { !$0.isSharp }) {
-            findStrengths()
-            for c in 0..<count { smoothEdges(c, isDown: true); smoothEdges(c, isDown: false) }
-        }
-        if hasSoftening { for c in 0..<count { correct(c) } }
+    /// Smooths the edges in a row of the largest blocks, and of those the edges above.
+    mutating func smoothRow(_ row: Int) {
+        guard looks.contains(where: { !$0.isSharp }) else { return }
+        let rows = row << (film.tree - 2)..<min((row + 1) << (film.tree - 2), (film.height + 3) / 4)
+        findStrengths(rows)
+        for c in 0..<(film.colorKind > 0 ? 3 : 1) { smoothEdges(c, rows, isDown: true); smoothEdges(c, rows, isDown: false) }
     }
+    mutating func correctRow(_ row: Int) { for c in 0..<(film.colorKind > 0 ? 3 : 1) { correct(c, row) } }
 
     /// Replaces where edges are by how strong they are: 2 beside pixels that were guessed from others around them, 1 beside numbers or
     /// where motion differs, or 0. Those at the left have the lowest two bits, and those above the next.
-    private mutating func findStrengths() {
-        let w = (film.width + 3) / 4, h = (film.height + 3) / 4, shift = film.tree - 2, notes = notes, moved = moved, n = notes.span, m = moved.span
+    private mutating func findStrengths(_ rows: Range<Int>) {
+        let w = (film.width + 3) / 4, shift = film.tree - 2, notes = notes, moved = moved, n = notes.span, m = moved.span
         var isSharp = false, last: Int32 = -1
-        for y in 0..<h {
+        for y in rows {
             for x in 0..<w {
                 let i = y &* wide4 &+ x, e = edges[i]
                 if e == 0 { continue }
@@ -54,14 +54,15 @@ extension HEVCBlocks {
         return isFar(p0 >= 0 ? m.v.lowHalf : m.v.highHalf, q0 >= 0 ? n.v.lowHalf : n.v.highHalf) ? 1 : 0
     }
 
-    private mutating func smoothEdges(_ c: Int, isDown: Bool) {
+    private mutating func smoothEdges(_ c: Int, _ rows: Range<Int>, isDown: Bool) {
         // Edges are eight pixels apart, of colours too.
-        let w = (film.width + 3) / 4, h = (film.height + 3) / 4, apart = c == 0 ? 2 : 4, shift = film.tree - 2, up = Int32((c == 0 ? film.bits : film.colorBits) - 8)
+        let w = (film.width + 3) / 4, apart = c == 0 ? 2 : 4, shift = film.tree - 2, up = Int32((c == 0 ? film.bits : film.colorBits) - 8)
         let bits = c == 0 ? film.bits : film.colorBits, stride = c == 0 ? layout.stride : colorLayout, down: UInt8 = isDown ? 0 : 2
         let across = isDown ? 1 : stride, along = isDown ? stride : 1, xs = isDown ? apart : 1, ys = isDown ? 1 : apart
         var last: Int32 = -1, addBeta = 0, addLimit = 0, addColor = 0
-        var y = isDown ? 0 : apart
-        while y < h {
+        // Rows of blocks begin where an edge can be, except for the smallest of them.
+        var y = isDown ? rows.lowerBound : max((rows.lowerBound + apart - 1) / apart * apart, apart)
+        while y < rows.upperBound {
             var x = isDown ? apart : 0
             while x < w {
                 let i = y &* wide4 &+ x, b = Int(edges[i] &>> down) & 3
@@ -137,36 +138,43 @@ extension HEVCBlocks {
 
     // MARK: - Corrections
 
-    /// Changes pixels as each of the largest blocks says, from what they were before any was changed.
-    private mutating func correct(_ c: Int) {
-        let source = planes[c], half = c == 0 ? 0 : 1, size = 1 << (film.tree - half), stride = c == 0 ? layout.stride : colorLayout, start = c == 0 ? layout.start : layout.colorStart
+    /// Changes pixels as each of the largest blocks in a row says, from what they were before any was changed.
+    private mutating func correct(_ c: Int, _ by: Int) {
+        guard (0..<wide).contains(where: { softenings[by * wide + $0].kinds[c] != 0 && partOf[by * wide + $0] >= 0 }) else { return }
+        let half = c == 0 ? 0 : 1, size = 1 << (film.tree - half), stride = c == 0 ? layout.stride : colorLayout, start = c == 0 ? layout.start : layout.colorStart
         let w = film.width >> half, h = film.height >> half, bits = c == 0 ? film.bits : film.colorBits, most = Int16(1 << bits - 1)
-        for by in 0..<high {
-            for bx in 0..<wide {
-                let t = by * wide + bx, s = softenings[t]
-                if s.kinds[c] == 0 || partOf[t] < 0 { continue }
-                let x0 = bx * size, y0 = by * size, x1 = min(x0 + size, w), y1 = min(y0 + size, h), o = s.offsets[c]
-                if s.kinds[c] == 1 { Self.correct(source, &planes[c], start, stride, x0, y0, x1, y1, Int(s.places[c]), o, bits) } else {
-                    let step = [(1, 0), (0, 1), (1, 1), (-1, 1)][Int(s.places[c])]
-                    // At the edges of the picture, and of what mustn't know of each other, nothing is changed.
-                    var left = x0, right = x1, top = y0, bottom = y1
-                    if step.0 != 0 { if x0 == 0 { left += 1 }; if x1 == w { right -= 1 } }
-                    if step.1 != 0 { if y0 == 0 { top += 1 }; if y1 == h { bottom -= 1 } }
-                    if left < right { Self.correct(source, &planes[c], start, stride, left, top, right, bottom, step.1 * stride + step.0, o, most) }
-                    if !isJoined(t, bx, by) { restore(source, c, bx, by, x0, y0, x1, y1, start, stride, step) }
-                }
-                if hasKept { keep(source, c, x0, y0, x1, y1, start, stride, half) }
+        let y0 = by * size, y1 = min(y0 + size, h), first = start - start % stride + (y0 - 1) * stride
+        // The row of pixels above is kept from before it was changed, if it was.
+        let above = uncorrectedRow[c] == by - 1 ? Array(uncorrected[c][size * stride..<(size + 1) * stride]) : Array(planes[c][first..<first + stride])
+        uncorrected[c].removeAll(keepingCapacity: true)
+        uncorrected[c] += above
+        uncorrected[c] += planes[c][first + stride..<first + (y1 - y0 + 2) * stride]
+        uncorrectedRow[c] = by
+        let source = uncorrected[c], origin = start - first
+        for bx in 0..<wide {
+            let t = by * wide + bx, s = softenings[t]
+            if s.kinds[c] == 0 || partOf[t] < 0 { continue }
+            let x0 = bx * size, x1 = min(x0 + size, w), o = s.offsets[c]
+            if s.kinds[c] == 1 { Self.correct(source, origin, &planes[c], start, stride, x0, y0, x1, y1, Int(s.places[c]), o, bits) } else {
+                let step = [(1, 0), (0, 1), (1, 1), (-1, 1)][Int(s.places[c])]
+                // At the edges of the picture, and of what mustn't know of each other, nothing is changed.
+                var left = x0, right = x1, top = y0, bottom = y1
+                if step.0 != 0 { if x0 == 0 { left += 1 }; if x1 == w { right -= 1 } }
+                if step.1 != 0 { if y0 == 0 { top += 1 }; if y1 == h { bottom -= 1 } }
+                if left < right { Self.correct(source, origin, &planes[c], start, stride, left, top, right, bottom, step.1 * stride + step.0, o, most) }
+                if !isJoined(t, bx, by) { restore(source, origin, c, bx, by, x0, y0, x1, y1, start, stride, step) }
             }
+            if hasKept { keep(source, origin, c, x0, y0, x1, y1, start, stride, half) }
         }
     }
-    private static func correct(_ from: [UInt16], _ p: inout [UInt16], _ start: Int, _ stride: Int, _ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int, _ first: Int, _ o: SIMD4<Int16>, _ bits: Int) {
+    private static func correct(_ from: [UInt16], _ origin: Int, _ p: inout [UInt16], _ start: Int, _ stride: Int, _ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int, _ first: Int, _ o: SIMD4<Int16>, _ bits: Int) {
         var all = InlineArray<32, Int16>(repeating: 0)
         for k in 0..<4 { all[(first + k) & 31] = o[k] }
         let most = 1 << bits - 1, s = from.span
         var m = p.mutableSpan
-        for y in y0..<y1 { for x in x0..<x1 { let i = start &+ y &* stride &+ x, v = Int(s[i]); m[i] = UInt16(truncatingIfNeeded: min(max(v &+ Int(all[(v &>> (bits &- 5)) & 31]), 0), most)) } }
+        for y in y0..<y1 { for x in x0..<x1 { let i = y &* stride &+ x, v = Int(s[origin &+ i]); m[start &+ i] = UInt16(truncatingIfNeeded: min(max(v &+ Int(all[(v &>> (bits &- 5)) & 31]), 0), most)) } }
     }
-    private static func correct(_ from: [UInt16], _ p: inout [UInt16], _ start: Int, _ stride: Int, _ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int, _ step: Int, _ o: SIMD4<Int16>, _ most: Int16) {
+    private static func correct(_ from: [UInt16], _ origin: Int, _ p: inout [UInt16], _ start: Int, _ stride: Int, _ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int, _ step: Int, _ o: SIMD4<Int16>, _ most: Int16) {
         typealias W = WideBlocks.S
         let s = from.span.bytes
         var m = p.mutableSpan
@@ -175,7 +183,7 @@ extension HEVCBlocks {
         for y in y0..<y1 {
             var x = x0
             while x < x1 {
-                let i = start &+ y &* stride &+ x, v = WideBlocks.load(s, i), a = WideBlocks.load(s, i &- step), b = WideBlocks.load(s, i &+ step)
+                let i = start &+ y &* stride &+ x, j = origin &+ y &* stride &+ x, v = WideBlocks.load(s, j), a = WideBlocks.load(s, j &- step), b = WideBlocks.load(s, j &+ step)
                 // From -2, where both neighbours are brighter, to 2.
                 let e = isLess(v, a) &- isLess(a, v) &+ isLess(v, b) &- isLess(b, v)
                 let isLow2 = isLess(e, W(repeating: -1)), isLow = isLess(e, .zero) & ~isLow2, isHigh2 = isLess(W(repeating: 1), e), isHigh = isLess(.zero, e) & ~isHigh2
@@ -197,23 +205,23 @@ extension HEVCBlocks {
         return partOf[a] == partOf[b] || looks[Int(max(partOf[a], partOf[b]))].joins
     }
     /// Puts pixels back at the sides from which a block mustn't know its neighbours.
-    private mutating func restore(_ from: [UInt16], _ c: Int, _ bx: Int, _ by: Int, _ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int, _ start: Int, _ stride: Int, _ step: (Int, Int)) {
+    private mutating func restore(_ from: [UInt16], _ origin: Int, _ c: Int, _ bx: Int, _ by: Int, _ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int, _ start: Int, _ stride: Int, _ step: (Int, Int)) {
         let t = by * wide + bx
         for y in y0..<y1 {
             for x in x0..<x1 where y == y0 || y == y1 - 1 || x == x0 || x == x1 - 1 {
                 for k in [-1, 1] {
                     let nx = x + k * step.0, ny = y + k * step.1, ox = bx + (nx < x0 ? -1 : nx >= x1 ? 1 : 0), oy = by + (ny < y0 ? -1 : ny >= y1 ? 1 : 0)
                     if ox < 0 || oy < 0 || ox >= wide || oy >= high { continue }
-                    if !joins(t, oy * wide + ox) { planes[c][start + y * stride + x] = from[start + y * stride + x] }
+                    if !joins(t, oy * wide + ox) { planes[c][start + y * stride + x] = from[origin + y * stride + x] }
                 }
             }
         }
     }
     /// Puts pixels back that must stay as they are.
-    private mutating func keep(_ from: [UInt16], _ c: Int, _ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int, _ start: Int, _ stride: Int, _ half: Int) {
+    private mutating func keep(_ from: [UInt16], _ origin: Int, _ c: Int, _ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int, _ start: Int, _ stride: Int, _ half: Int) {
         let unit = 4 >> half
         for y in Swift.stride(from: y0, to: y1, by: unit) { for x in Swift.stride(from: x0, to: x1, by: unit) where notes[(y / unit) * wide4 + x / unit] & 8 != 0 {
-            for j in 0..<unit { for i in 0..<unit { planes[c][start + (y + j) * stride + x + i] = from[start + (y + j) * stride + x + i] } }
+            for j in 0..<unit { for i in 0..<unit { planes[c][start + (y + j) * stride + x + i] = from[origin + (y + j) * stride + x + i] } }
         } }
     }
 }

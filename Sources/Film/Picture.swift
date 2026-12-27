@@ -10,29 +10,55 @@ public struct PictureColors: Sendable, Equatable {
     public init() {}
 }
 
-/// Where the numbers of pictures are, all of the same film.
+/// Where the numbers of a picture are while it is made, and once it is done.
+///
+/// A finished picture is kept in bands of 64 rows. Each also has some of the rows before them, so that everything a block is made from is in a
+/// single one, and what is around the picture: the colour of the nearest edge.
 struct PictureLayout: Sendable, Equatable {
     /// Without what is around it.
-    var width = 0, height = 0
-    /// How many numbers there are around it, so that things that move in from outside are there: the colour of the nearest edge.
-    var border = 32
-    var stride: Int { (width + 2 * border + 31) & ~31 }
-    var colorStride: Int { stride / 2 }
-    var start: Int { border * stride + border }
-    var colorStart: Int { border / 2 * colorStride + border / 2 }
-    var size: Int { stride * (height + 2 * border) }
+    let width: Int, height: Int
+    /// How many numbers there are at its sides, and how many rows above and below. Of colours there are half as many.
+    let border: Int, room: Int
+    /// How many rows a band has.
+    let high: Int
+    let stride: Int, colorStride: Int, start: Int, colorStart: Int, size: Int
+    /// How many bands there are.
+    let count: Int
 
-    /// Repeats what is at the edges of a picture outside of them.
-    func extend<T: FixedWidthInteger & BitwiseCopyable>(_ p: inout [T], isColor: Bool) {
-        let w = isColor ? width / 2 : width, h = isColor ? height / 2 : height, s = isColor ? colorStride : stride, b = isColor ? border / 2 : border
-        var m = p.mutableSpan
-        for r in b..<b &+ h {
-            let at = r &* s, first = m[at &+ b], last = m[at &+ b &+ w &- 1]
-            for k in at..<at &+ b { m[k] = first }
-            for k in at &+ b &+ w..<at &+ s { m[k] = last }
-        }
-        for r in 0..<b { for k in 0..<s { m[r &* s &+ k] = m[b &* s &+ k]; m[(b &+ h &+ r) &* s &+ k] = m[(b &+ h &- 1) &* s &+ k] } }
+    /// - Parameter isWhole: Whether all of it is one band.
+    init(width: Int, height: Int, border: Int = 32, room: Int = 24, isWhole: Bool = false) {
+        self.width = width; self.height = height; self.border = border; self.room = room
+        high = isWhole ? max((height + 1) & ~1, 2) : 64
+        stride = (width + 2 * border + 31) & ~31; colorStride = stride / 2
+        start = room * stride + border; colorStart = room / 2 * colorStride + border / 2; size = stride * (height + 2 * room)
+        count = max((height + high - 1) / high, 1)
     }
+    /// The band that has a row, and what a block needs of the rows before it. Rows outside of the picture are in the nearest one.
+    @inline(__always) func band(_ row: Int) -> Int { min(max(row, 0) / high, count &- 1) }
+    /// Where in a band the first number of row 0 would be: 0 for brightness, 1 and 2 for the colours, which come after it.
+    @inline(__always) func start(_ plane: Int, _ band: Int) -> Int {
+        if plane == 0 { return start &- band &* high &* stride }
+        return rows(band) &* stride &+ (plane &- 1) &* (rows(band) / 2) &* colorStride &+ colorStart &- band &* high / 2 &* colorStride
+    }
+    @inline(__always) private func rows(_ band: Int) -> Int { band == count &- 1 ? height &- band &* high &+ 2 &* room : high &+ room }
+
+    /// Puts what belongs to a band behind `out`, and first what is around the picture there.
+    func add<T: FixedWidthInteger & BitwiseCopyable>(_ k: Int, _ p: inout [T], isColor: Bool, to out: inout [T]) {
+        let half = isColor ? 1 : 0, w = width >> half, s = stride >> half, b = border >> half, r = room >> half, first = (k * high) >> half, end = min((k + 1) * high, height) >> half
+        do {
+            var m = p.mutableSpan
+            for y in first..<end {
+                let at = (r &+ y) &* s, left = m[at &+ b], right = m[at &+ b &+ w &- 1]
+                for i in at..<at &+ b { m[i] = left }
+                for i in at &+ b &+ w..<at &+ s { m[i] = right }
+            }
+            if k == 0 { for y in 0..<r { for i in 0..<s { m[y &* s &+ i] = m[r &* s &+ i] } } }
+            if k == count - 1 { for y in r + end..<r + end + r { for i in 0..<s { m[y &* s &+ i] = m[(r &+ end &- 1) &* s &+ i] } } }
+        }
+        out += p[first * s..<((k == count - 1 ? end + r : end) + r) * s]
+    }
+    /// How many numbers a band has.
+    func size(_ band: Int) -> Int { rows(band) * stride + rows(band) / 2 * 2 * colorStride }
 }
 
 /// The numbers of one picture.
@@ -43,8 +69,6 @@ struct Planes: Sendable {
 
 /// A picture of a film. It keeps what the decoder made, and is only cut and converted when that is asked for.
 public struct Picture: Sendable {
-    /// What a decoder made, with eight bits for each number, or with more.
-    enum Made: Sendable { case plain(Frame), wide(WideFrame, SIMD2<Int>) }
     /// How large it is to be seen.
     public let width: Int, height: Int
     /// When it is shown, in the units of its track.
@@ -52,7 +76,13 @@ public struct Picture: Sendable {
     public let colors: PictureColors
     /// How many bits each number of the film has.
     public let bits: Int
-    let frame: Made, left: Int, top: Int
+    /// The same for its colours.
+    var colorBits: Int
+    let frame: Frame, left: Int, top: Int
+
+    init(width: Int, height: Int, time: Int, colors: PictureColors, bits: Int, colorBits: Int, frame: Frame, left: Int, top: Int) {
+        self.width = width; self.height = height; self.time = time; self.colors = colors; self.bits = bits; self.colorBits = colorBits; self.frame = frame; self.left = left; self.top = top
+    }
 
     /// The brightness of each pixel, row by row. What is finer than eight bits is rounded down.
     public var brightness: [UInt8] { numbers(0) }
@@ -60,22 +90,18 @@ public struct Picture: Sendable {
     public var blueness: [UInt8] { numbers(1) }
     public var redness: [UInt8] { numbers(2) }
     /// The numbers with all their bits: 0 for brightness, 1 and 2 for the colour.
-    public func fullNumbers(_ plane: Int) -> [UInt16] {
-        switch frame {
-        case .plain(let f): cut(plane == 0 ? f.planes.y : plane == 1 ? f.planes.u : f.planes.v, f.layout, isColor: plane > 0) { UInt16($0) }
-        case .wide(let f, _): cut(f.planes[plane], f.layout, isColor: plane > 0) { $0 }
+    public func fullNumbers(_ plane: Int) -> [UInt16] { cut(plane, { UInt16($0) }, { $0 }) }
+    private func numbers(_ plane: Int) -> [UInt8] { let down = UInt16((plane > 0 ? colorBits : bits) - 8); return cut(plane, { $0 }, { UInt8(truncatingIfNeeded: $0 &>> down) }) }
+    @inline(__always) private func cut<T>(_ plane: Int, _ plain: (UInt8) -> T, _ wide: (UInt16) -> T) -> [T] {
+        let half = plane > 0 ? 1 : 0, w = (width + half) >> half, h = (height + half) >> half
+        return [T](capacity: w * h) { out in
+            for r in 0..<h {
+                let (b, at) = frame.row(plane, top >> half + r), i = at + left >> half
+                let bytes = b.bytes, all = b.wide
+                if all.isEmpty { let s = bytes.span.extracting(i..<i + w); for k in 0..<w { out.append(plain(s[k])) } }
+                else { let s = all.span.extracting(i..<i + w); for k in 0..<w { out.append(wide(s[k])) } }
+            }
         }
-    }
-    private func numbers(_ plane: Int) -> [UInt8] {
-        switch frame {
-        case .plain(let f): return cut(plane == 0 ? f.planes.y : plane == 1 ? f.planes.u : f.planes.v, f.layout, isColor: plane > 0) { $0 }
-        case .wide(let f, let bits): let down = UInt16(bits[plane > 0 ? 1 : 0] - 8); return cut(f.planes[plane], f.layout, isColor: plane > 0) { UInt8(truncatingIfNeeded: $0 &>> down) }
-        }
-    }
-    @inline(__always) private func cut<A: BitwiseCopyable, B>(_ p: [A], _ l: PictureLayout, isColor: Bool, _ change: (A) -> B) -> [B] {
-        let half = isColor ? 1 : 0, stride = isColor ? l.colorStride : l.stride, w = (width + half) >> half, h = (height + half) >> half
-        let start = (isColor ? l.colorStart : l.start) + top >> half * stride + left >> half
-        return [B](capacity: w * h) { out in for r in 0..<h { let s = p.span.extracting(start + r * stride..<start + r * stride + w); for i in 0..<w { out.append(change(s[i])) } } }
     }
 }
 
@@ -86,14 +112,14 @@ struct Motion: Sendable {
     var vectors: [SIMD2<Int16>] = [], places: [Int8] = [], pictures: [Int32] = []
     init() {}
     init(blocks n: Int) { vectors = [SIMD2<Int16>](repeating: .zero, count: 2 * n); places = [Int8](repeating: -1, count: n / 2); pictures = [Int32](repeating: -1, count: n / 2) }
-}
-
-/// A picture that is finished, and that others can be made from.
-final class Frame: Sendable {
-    let layout: PictureLayout, planes: Planes, motion: Motion
-    /// Different for each picture of a film.
-    let number: Int32
-    /// Where it is in the order in which pictures are shown.
-    let order: Int
-    init(_ layout: PictureLayout, _ planes: Planes, _ motion: Motion, number: Int32, order: Int) { self.layout = layout; self.planes = planes; self.motion = motion; self.number = number; self.order = order }
+    /// What some rows of blocks had.
+    func rows(_ r: Range<Int>, wide: Int, high: Int) -> Motion {
+        var m = Motion()
+        m.vectors.reserveCapacity(r.count * wide * 32); m.places.reserveCapacity(r.count * wide * 8); m.pictures.reserveCapacity(r.count * wide * 8)
+        for l in 0..<2 {
+            let v = (l * high + r.lowerBound) * wide * 16, p = (l * high + r.lowerBound) * wide * 4
+            m.vectors += vectors[v..<v + r.count * wide * 16]; m.places += places[p..<p + r.count * wide * 4]; m.pictures += pictures[p..<p + r.count * wide * 4]
+        }
+        return m
+    }
 }

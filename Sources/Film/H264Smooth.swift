@@ -1,5 +1,5 @@
 // Film/H264Smooth.swift
-// Makes the edges between blocks softer where they would be seen, which is done once a picture is complete.
+// Makes the edges between blocks softer where they would be seen, which is done once the row of blocks below is there.
 
 extension Blocks {
     /// Four pixels at each side of an edge, 16 along it: from the farthest at the one side to the farthest at the other.
@@ -145,11 +145,8 @@ extension H264Blocks {
     /// Those with numbers at a side are the softer ones, then those that come from different places.
     private struct Edges { var left: UInt16 = 0, top: UInt16 = 0 }
 
-    /// Smooths all edges of the picture.
-    mutating func smooth() {
-        guard smoothing.contains(where: { $0.kind != 1 }) else { return }
-        for y in 0..<high { for x in 0..<wide { smooth(x, y) } }
-    }
+    /// Smooths all edges of a row of blocks.
+    mutating func smooth(_ y: Int) { for x in 0..<wide { smooth(x, y) } }
     private mutating func smooth(_ x: Int, _ y: Int) {
         let at = y &* wide &+ x
         guard parts[at] >= 0 else { return }

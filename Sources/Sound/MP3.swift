@@ -191,7 +191,7 @@ struct MP3Decoder: ~Copyable {
         var repeats = 0
         if isFirst { back = b.take(9); b.skip(channels == 1 ? 5 : 3); repeats = b.take(4 * channels) } else { back = b.take(8); b.skip(channels) }
         let wide = max(h.place - 1, 0)
-        let long = MP3Tables.long.span, short = MP3Tables.short.span
+        let allLong = MP3Tables.long, allShort = MP3Tables.short, long = allLong.span, short = allShort.span
         for k in 0..<(isFirst ? 2 : 1) * channels {
             var g = Granule()
             g.length = b.take(12); g.pairs = b.take(9); g.gain = b.take(8); g.squeezed = b.take(isFirst ? 4 : 9)
@@ -274,7 +274,8 @@ struct MP3Decoder: ~Copyable {
     }
 
     private mutating func numbers(_ bits: inout Bits, _ g: inout Granule, _ scales: InlineArray<40, Float>, _ end: Int, _ base: Int) {
-        let powers = Self.powers.span, codes = MP3Tables.codes.span, fours = MP3Tables.fours.span, starts = MP3Tables.starts.span, more = MP3Tables.more.span
+        let tables = (Self.powers, MP3Tables.codes, MP3Tables.fours, MP3Tables.starts, MP3Tables.more)
+        let powers = tables.0.span, codes = tables.1.span, fours = tables.2.span, starts = tables.3.span, more = tables.4.span
         var out = lines.mutableSpan
         var i = 0, band = -1, edge = 0, scale: Float = 0
         let big = g.pairs * 2

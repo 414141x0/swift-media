@@ -37,6 +37,19 @@ func file(_ name: String) throws -> [UInt8] {
         #expect(part.values == Array(all.values[10000..<14000]))
         #expect(await f.concurrentSamples() == all)
     }
+    @Test(arguments: [0.5, 1, 1.5, 2]) func `another speed has the same key`(_ speed: Double) throws {
+        // A wave with 441 turns a second.
+        let wave = Samples(rate: 44100, channels: 1, values: (0..<88200).map { Float(0.5 * sin(Double($0) * 2 * .pi / 100)) })
+        let f = try SoundFile(wave.wav(.float32))
+        var r = SoundReader(f), s = Stretcher(rate: 44100, channels: 1, speed: speed), out: [Float] = []
+        while case let p = s.next(&r), !p.isEmpty { out += p }
+        #expect(abs(Double(out.count) * speed / 88200 - 1) < 0.03)
+        let turns = (3000..<out.count - 3000).count { out[$0 - 1] < 0 && out[$0] >= 0 }
+        #expect(abs(Double(turns) * 100 / Double(out.count - 6000) - 1) < 0.02)
+        #expect(out[3000..<out.count - 3000].allSatisfy { abs($0) < 0.52 })
+        // It never gets quiet, as it would if waves met that aren't alike.
+        for i in stride(from: 3000, to: out.count - 3100, by: 100) { #expect(out[i..<i + 100].max()! > 0.45) }
+    }
     @Test func `a file that is written can be read`() throws {
         let s = Samples(rate: 48000, channels: 1, values: (0..<1000).map { Float($0 - 500) / 1024 })
         for d in [Samples.Depth.int16, .int24, .float32] {
@@ -90,6 +103,22 @@ func file(_ name: String) throws -> [UInt8] {
         film.seek(to: 0)
         while times.count < all.count { let before = times.count; try await film.forEach(workers: 4) { times.append($0.time); return times.count - before < 5 } }
         #expect(times == all)
+    }
+    @Test(arguments: ["high.mp4", "main.mp4"]) func `the parts of a picture are the picture`(_ name: String) throws {
+        var film = try FilmReader(file(name))
+        let p = try #require(try film.next()), size = p.bytesPerNumber
+        var planes = [[UInt16]](repeating: [], count: 3)
+        p.forEachPart { plane, rows, numbers, step in
+            let w = plane > 0 ? (p.width + 1) / 2 : p.width
+            #expect(planes[plane].count == rows.lowerBound * w)
+            for r in 0..<rows.count { for x in 0..<w { let i = r * step + x * size; planes[plane].append(size == 1 ? UInt16(numbers.load(fromByteOffset: i, as: UInt8.self)) : numbers.load(fromByteOffset: i, as: UInt16.self)) } }
+        }
+        for k in 0..<3 { #expect(planes[k] == p.fullNumbers(k)) }
+    }
+    @Test func `captions are read`() {
+        let all = Caption.all(in: "1\r\n00:00:01,500 --> 00:00:02,000\r\nOne <i>and</i>\r\ntwo &amp; three\r\n\r\n2\r\n01:00:00,000 --> 01:00:01,250\r\nLater\r\n")
+        #expect(all == [Caption(start: 1.5, end: 2, text: "One and\ntwo & three"), Caption(start: 3600, end: 3601.25, text: "Later")])
+        #expect(Caption.all(in: "WEBVTT\n\nintro\n00:01.000 --> 00:02.000 align:start\nHi") == [Caption(start: 1, end: 2, text: "Hi")])
     }
     @Test func `colours are made on one core as on several`() async throws {
         var film = try FilmReader(file("main.mp4"))

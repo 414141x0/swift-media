@@ -30,6 +30,8 @@ public struct MovieTrack: Sendable {
     public var channels = 0, rate = 0, bits = 0
     /// Which part of the samples is meant to be seen or heard, as a time in the units of the track, and for how long.
     public var start = 0, length: Int?
+    /// How many seconds the film goes on before it begins.
+    public var delay = 0.0
     /// In the order in which they are decoded.
     public var samples: [MovieSample] = []
 
@@ -153,6 +155,7 @@ extension MovieTrack {
             for _ in 0..<min(n, 8) {
                 let l = isLong ? f.take(8) : f.take(4), at = isLong ? f.signed(8) : f.signed(4)
                 f.skip(4)
+                if at == -1 { delay += Double(l) / Double(max(movieScale, 1)) }
                 if at >= 0 { start = at; length = l > 0 ? l * max(scale, 1) / movieScale : nil; break }
             }
         }

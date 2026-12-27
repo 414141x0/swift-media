@@ -84,6 +84,24 @@ public struct Picture: Sendable {
         self.width = width; self.height = height; self.time = time; self.colors = colors; self.bits = bits; self.colorBits = colorBits; self.frame = frame; self.left = left; self.top = top
     }
 
+    /// How many bytes a number takes where it is kept.
+    public var bytesPerNumber: Int { frame.band(0).wide.isEmpty ? 1 : 2 }
+    /// Gives away all numbers where they are, without a copy, some rows at a time. It is how a GPU gets them.
+    /// - Parameter body: Is given the plane, which is 0 for brightness and 1 and 2 for the colours, rows of it, what is there from the first
+    ///   number of the first row to the last one of the last row, and how many bytes there are from row to row.
+    public func forEachPart<E: Error>(_ body: (_ plane: Int, _ rows: Range<Int>, _ numbers: RawSpan, _ bytesPerRow: Int) throws(E) -> Void) throws(E) {
+        for plane in 0..<3 {
+            let half = plane > 0 ? 1 : 0, w = (width + half) >> half, h = (height + half) >> half, high = frame.layout.high >> half, stride = frame.layout.stride >> half
+            var r = 0
+            while r < h {
+                let y = top >> half + r, n = min(high - y % high, h - r), (band, at) = frame.row(plane, y), i = at + left >> half, end = i + (n - 1) * stride + w
+                let bytes = band.bytes, wide = band.wide
+                if wide.isEmpty { try body(plane, r..<r + n, bytes.span.extracting(i..<end).bytes, stride) } else { try body(plane, r..<r + n, wide.span.extracting(i..<end).bytes, stride * 2) }
+                r += n
+            }
+        }
+    }
+
     /// The brightness of each pixel, row by row. What is finer than eight bits is rounded down.
     public var brightness: [UInt8] { numbers(0) }
     /// The two numbers for the colour, each for two rows and columns of pixels.

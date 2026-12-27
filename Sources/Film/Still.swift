@@ -3,6 +3,7 @@
 
 public import MediaBits
 public import Movies
+import Parallel
 import _Concurrency
 
 /// A picture in a HEIC or AVIF file.
@@ -104,19 +105,7 @@ public struct Still: Sendable {
     }
     /// Decodes parts next to each other, as many at once as there are cores.
     private func all(_ parts: [StillItem]) async throws(MediaError) -> [Picture] {
-        let made = await withTaskGroup(of: (Int, Result<Picture, MediaError>).self) { group in
-            var all = [Result<Picture, MediaError>?](repeating: nil, count: parts.count), next = 0
-            func one(_ i: Int) -> Result<Picture, MediaError> { do throws(MediaError) { return .success(try decode(parts[i])) } catch { return .failure(error) } }
-            while next < min(parts.count, 16) { let i = next; group.addTask { (i, one(i)) }; next += 1 }
-            while let (i, p) = await group.next() {
-                all[i] = p
-                if next < parts.count { let i = next; group.addTask { (i, one(i)) }; next += 1 }
-            }
-            return all
-        }
-        var pictures: [Picture] = []
-        for m in made { if let m { pictures.append(try m.get()) } }
-        return pictures
+        try await parts.indices.concurrentMap { (i) throws(MediaError) in try decode(parts[i]) }
     }
     /// Puts parts of the same size together, and takes what is seen of them.
     private static func join(_ all: [Picture], _ item: StillItem, _ part: StillItem, _ colors: PictureColors) throws(MediaError) -> Picture {

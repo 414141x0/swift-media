@@ -8,8 +8,8 @@ out=$(mktemp -d)
 trap "rm -rf '$out'" EXIT
 export SDKROOT=${SDKROOT:-$(xcrun --show-sdk-path)}
 flags=(-O -wmo -package-name swift_media -parse-as-library -swift-version 6 -enable-experimental-feature Embedded
-       -enable-experimental-feature Lifetimes -strict-memory-safety -warnings-as-errors -I $out)
-targets=(SIMDKit MediaBits Movies Sound Film)
+       -enable-experimental-feature Lifetimes -enable-experimental-feature SafeInteropWrappers -strict-memory-safety -warnings-as-errors -I $out -I $root/.build/checkouts/swift-parallel/Sources/CParallel)
+targets=(SIMDKit Parallel MediaBits Movies Sound Film)
 failed=0
 for m in $targets; do
     sources=($root/Sources/$m(N) $root/Packages/*/Sources/$m(N) $root/.build/checkouts/*/Sources/$m(N))

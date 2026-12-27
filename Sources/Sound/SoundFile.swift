@@ -4,6 +4,7 @@
 internal import _Concurrency
 public import MediaBits
 public import Movies
+import Parallel
 
 public enum SoundFormat: Sendable, CaseIterable {
     /// MP3, and the older layers of the same standard.
@@ -69,12 +70,7 @@ public struct SoundFile: Sendable {
         // Places are cut where packets begin, so that little is decoded twice.
         let n = min(12, packets.count / 32 + 1)
         let cuts = (0...n).map { $0 == 0 ? 0 : $0 == n ? count : min(max(packets.first(packets.count * $0 / n) - skip, 0), count) }
-        let parts = await withTaskGroup(of: (Int, [Float]).self) { group in
-            for i in 0..<n { group.addTask { (i, samples(cuts[i]..<max(cuts[i + 1], cuts[i])).values) } }
-            var all = [[Float]](repeating: [], count: n)
-            for await (i, p) in group { all[i] = p }
-            return all
-        }
+        let parts = await (0..<n).concurrentMap { samples(cuts[$0]..<max(cuts[$0 + 1], cuts[$0])).values }
         var all: [Float] = []
         all.reserveCapacity(count * channels)
         for p in parts { all += p }

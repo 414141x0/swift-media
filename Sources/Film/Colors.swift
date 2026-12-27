@@ -1,6 +1,7 @@
 // Film/Colors.swift
 // Makes red, green and blue from brightness and two numbers for colour.
 
+import Parallel
 import _Concurrency
 
 extension PictureColors {
@@ -20,20 +21,17 @@ extension Picture {
     }
 
     /// All pixels, row by row, each as red, green, blue and 255, in the colours that the film has.
-    public func pixels() -> [UInt8] { rows(0..<height) }
+    public func pixels() -> [UInt8] {
+        var all = [UInt8](repeating: 0, count: width * height * 4), out = all.mutableSpan
+        fill(0..<height, &out)
+        return all
+    }
     /// The same, made on several cores.
     public func concurrentPixels() async -> [UInt8] {
-        let step = max((height + 15) / 16, 32) & ~1, count = (height + step - 1) / step
-        if count < 2 { return pixels() }
-        let parts = await withTaskGroup(of: (Int, [UInt8]).self) { group in
-            for i in 0..<count { group.addTask { (i, rows(i * step..<min((i + 1) * step, height))) } }
-            var all = [[UInt8]](repeating: [], count: count)
-            for await (i, p) in group { all[i] = p }
-            return all
-        }
-        var all: [UInt8] = []
-        all.reserveCapacity(width * height * 4)
-        for p in parts { all += p }
+        var all = [UInt8](repeating: 0, count: width * height * 4), out = all.mutableSpan
+        // As many rows as a band has. If several cores read the same one, they wait for each other whenever they count who holds it.
+        let row = width * 4
+        if row > 0 { await out.concurrentForEach(partsOf: 64 * row) { place, part in fill(place.lowerBound / row..<place.upperBound / row, &part) } }
         return all
     }
 
@@ -51,15 +49,15 @@ extension Picture {
             black = c.isFull ? 0 : 16 << Int32(bits - 8)
         }
     }
-    private func rows(_ range: Range<Int>) -> [UInt8] {
-        if frame.band(0).wide.isEmpty { return rows(range, { $0.bytes }) { d, i in SIMD8(truncatingIfNeeded: d.load(fromByteOffset: i, as: SIMD8<UInt8>.self)) } }
-        return rows(range, { $0.wide }) { d, i in d.load(fromByteOffset: i &* 2, as: SIMD8<Int16>.self) }
+    private func fill(_ range: Range<Int>, _ out: inout MutableSpan<UInt8>) {
+        if frame.band(0).wide.isEmpty { return fill(range, &out, { $0.bytes }) { d, i in SIMD8(truncatingIfNeeded: d.load(fromByteOffset: i, as: SIMD8<UInt8>.self)) } }
+        fill(range, &out, { $0.wide }) { d, i in d.load(fromByteOffset: i &* 2, as: SIMD8<Int16>.self) }
     }
-    @inline(__always) private func rows<T: ConvertibleToBytes>(_ range: Range<Int>, _ numbers: (Band) -> [T], _ load: (borrowing RawSpan, Int) -> SIMD8<Int16>) -> [UInt8] {
+    @inline(__always) private func fill<T: ConvertibleToBytes>(_ range: Range<Int>, _ out: inout MutableSpan<UInt8>, _ numbers: (Band) -> [T], _ load: (borrowing RawSpan, Int) -> SIMD8<Int16>) {
         typealias I = SIMD8<Int32>
         let mix = Mix(colors, bits, isLarge: height >= 720), w = width, middle = Int32(1 << (bits - 1) * 8), cw = (left & 1 + w + 1) >> 1
         // One row of colours, from two that are above and below each other, with room behind it.
-        var u = [Int16](repeating: 0, count: cw + 24), v = u, out = [UInt8](repeating: 0, count: range.count * w * 4 + 32)
+        var u = [Int16](repeating: 0, count: cw + 24), v = u
         let half = I(repeating: 8192), white = I(repeating: 255), clear = SIMD8<UInt32>(repeating: 0xFF00_0000), rowsOfColor = frame.layout.height / 2
         for r in range {
             let row = top + r, a = min(row >> 1, rowsOfColor - 1), b = min(max(row & 1 == 0 ? a - 1 : a + 1, 0), rowsOfColor - 1)
@@ -74,8 +72,7 @@ extension Picture {
             }
             blend(1, &u); blend(2, &v)
             let (band, start) = frame.row(0, row), ys = numbers(band), ySpan = ys.span.bytes, uSpan = u.span.bytes, vSpan = v.span.bytes, at = start + left, to = (r - range.lowerBound) * w * 4
-            var m = out.mutableSpan
-            var d = m.mutableBytes, x = 0
+            var d = out.mutableBytes, x = 0
             /// Eight colours for eight pixels, of which every other lies between two.
             @inline(__always) func colors(_ s: borrowing RawSpan, _ i: Int) -> I {
                 let a = s.load(fromByteOffset: i &* 2, as: SIMD4<Int16>.self), b = s.load(fromByteOffset: i &* 2 &+ 2, as: SIMD4<Int16>.self)
@@ -92,7 +89,5 @@ extension Picture {
                 x &+= 8
             }
         }
-        out.removeLast(32)
-        return out
     }
 }

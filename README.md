@@ -1,6 +1,6 @@
 # swift-media
 
-Sound, films and the photos that phones take, decoded on the processor. Written from scratch in memory-safe Swift, works in Embedded Swift, and depends on nothing but [swift-simd](https://github.com/414141x0/swift-simd), which is as small as it sounds.
+Sound, films and the photos that phones take, decoded on the processor. Written from scratch in memory-safe Swift, works in Embedded Swift, and depends on nothing but [swift-simd](https://github.com/414141x0/swift-simd) and [swift-parallel](https://github.com/414141x0/swift-parallel), which are as small as they sound.
 
 ```swift
 import Film

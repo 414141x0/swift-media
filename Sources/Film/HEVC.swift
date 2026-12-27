@@ -43,10 +43,10 @@ struct HEVCDecoder: ~Copyable {
 
     mutating func decode(_ d: RawSpan, time: Int) throws(MediaError) {
         self.time = time
-        for r in Unit.ranges(d, size: lengthSize) where r.count > 2 { try take(Unit(d.extracting(r), skip: 2)) }
+        for r in Unit.ranges(d, size: lengthSize) where r.count > 1 { try take(Unit(d.extracting(r), skip: 2)) }
         if lengthSize > 0 { finish() }
     }
-    mutating func decode(unit d: RawSpan, time: Int) throws(MediaError) { self.time = time; if d.byteCount > 2 { try take(Unit(d, skip: 2)) } }
+    mutating func decode(unit d: RawSpan, time: Int) throws(MediaError) { self.time = time; if d.byteCount > 1 { try take(Unit(d, skip: 2)) } }
     mutating func end() { finish(); empty() }
     mutating func restart() { part = nil; if blocks != nil { _ = blocks!.next() }; kept = []; finished = []; isBeginning = true }
     mutating func next() -> Picture? { finished.isEmpty ? nil : finished.removeFirst() }
@@ -86,7 +86,7 @@ struct HEVCDecoder: ~Copyable {
         order = type == 19 || type == 20 ? 0 : high + p.orderLow
         if layer == 0, !(6...9 ~= type), !(type < 16 && type & 1 == 0) { lastOrder = order }
         if isFresh {
-            if p.dropsKept, !isBeginning, type != 21 { for i in kept.indices { kept[i].isWaiting = false } }
+            if p.dropsKept || type == 21 { for i in kept.indices { kept[i].isWaiting = false } }
             empty(); kept = []
         }
         isBeginning = false

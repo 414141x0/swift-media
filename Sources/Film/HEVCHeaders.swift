@@ -97,7 +97,7 @@ struct HEVCFilm {
     var hasMatrices = false, matrices: HEVCMatrices?, hasOdd = false, hasSoft = false
     var hasPlain = false, plainBits = 8, plainColorBits = 8, plainLog = 3, largePlain = 3, isPlainKept = false
     var near: [HEVCNear] = [], hasFar = false, far: [(order: Int, isUsed: Bool)] = []
-    var hasMotion = false, isStrong = false
+    var hasMotion = false, isStrong = false, hasMore = false
     var colors = PictureColors()
     var wide: Int { (width + 1 << tree - 1) >> tree }
     var high: Int { (height + 1 << tree - 1) >> tree }
@@ -107,6 +107,7 @@ struct HEVCFilm {
         b.skip(4)
         let layers = b.take(3)
         b.skip(1)
+        hasMore = b.take(8) & 31 > 3
         Self.skipProfile(&b, layers)
         number = b.number(); colorKind = b.number()
         guard number < 16, colorKind < 2 else { throw .unsupported }
@@ -129,12 +130,12 @@ struct HEVCFilm {
         if hasFar { for _ in 0..<min(b.number(), 32) { far.append((b.take(orderBits), b.flag())) } }
         hasMotion = b.flag(); isStrong = b.flag()
         if b.flag() { readUse(&b, layers) }
-        // Whatever comes after the standard's first edition needs more than there is here.
-        if b.flag(), b.take(8) >> 7 == 1, b.take(9) != 0 { throw .unsupported }
+        // Whatever came after the standard's first edition needs more than there is here.
+        if hasMore, b.flag(), b.take(8) >> 7 == 1, b.take(9) != 0 { throw .unsupported }
         guard !b.isShort, 2 * (crop.left + crop.right) < width, 2 * (crop.top + crop.bottom) < height else { throw .damaged }
     }
     private static func skipProfile(_ b: inout FilmBits, _ layers: Int) {
-        b.skip(96)
+        b.skip(88)
         var all: [(Bool, Bool)] = []
         for _ in 0..<layers { all.append((b.flag(), b.flag())) }
         if layers > 0 { b.skip(2 * (8 - layers)) }
@@ -183,6 +184,8 @@ struct HEVCLook {
     var columns: [Int] = [], rows: [Int] = [], isEven = true, joinsTiles = true, joinsParts = false
     var canChangeSmoothing = false, isSharp = false, beta = 0, limit = 0
     var matrices: HEVCMatrices?, canChangeLists = false, mergeLog = 2, hasMore = false
+    /// Whether it needs more than the standard's first edition had, if its film is of a later one.
+    var needsMore = false
 
     init(_ d: [UInt8]) throws(MediaError) {
         var b = FilmBits(d)
@@ -214,7 +217,7 @@ struct HEVCLook {
         canChangeLists = b.flag(); mergeLog = b.number() + 2; hasMore = b.flag()
         if b.flag() {
             let more = b.take(8)
-            if more >> 7 == 1 { if canBeDirect, b.number() != 0 { throw .unsupported }; if b.take(2) != 0 || b.number() != 0 || b.number() != 0 { throw .unsupported } }
+            if more >> 7 == 1 { needsMore = canBeDirect && b.number() != 0 || b.take(2) != 0 || b.number() != 0 || b.number() != 0 }
         }
         guard !b.isShort, counts[0] < 17, counts[1] < 17, scaleDepth < 4 else { throw .damaged }
     }
@@ -244,6 +247,7 @@ struct HEVCPart {
     init(_ b: inout FilmBits, _ type: Int, _ films: [HEVCFilm?], _ looks: [HEVCLook?], _ last: HEVCPart?) throws(MediaError) {
         let isFirst = b.flag(), drops = 16...23 ~= type && b.flag(), number = b.number()
         guard number < 64, let l = looks[number], let f = films[l.film] else { throw .damaged }
+        if l.needsMore, f.hasMore { throw .unsupported }
         func log(_ n: Int) -> Int { n < 2 ? 0 : Int.bitWidth - (n - 1).leadingZeroBitCount }
         if !isFirst {
             let isContinued = l.canContinue && b.flag(), start = b.take(log(f.wide * f.high))

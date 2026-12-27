@@ -112,7 +112,9 @@ struct HEVCFilm {
         number = b.number(); colorKind = b.number()
         guard number < 16, colorKind < 2 else { throw .unsupported }
         width = b.number(); height = b.number()
-        if b.flag() { crop = (b.number(), b.number(), b.number(), b.number()) }
+        // How much is left out at the edges, in steps of the colours.
+        let unit = colorKind > 0 ? 2 : 1
+        if b.flag() { crop = (b.number() &* unit, b.number() &* unit, b.number() &* unit, b.number() &* unit) }
         bits = b.number() + 8; colorBits = b.number() + 8; orderBits = b.number() + 4
         guard bits < 11, colorBits < 11 else { throw .unsupported }
         for _ in (b.flag() ? 0 : layers)...layers { room = b.number() + 1; delay = b.number(); _ = b.number() }
@@ -132,7 +134,7 @@ struct HEVCFilm {
         if b.flag() { readUse(&b, layers) }
         // Whatever came after the standard's first edition needs more than there is here.
         if hasMore, b.flag(), b.take(8) >> 7 == 1, b.take(9) != 0 { throw .unsupported }
-        guard !b.isShort, 2 * (crop.left + crop.right) < width, 2 * (crop.top + crop.bottom) < height else { throw .damaged }
+        guard !b.isShort, min(crop.left, crop.right, crop.top, crop.bottom) >= 0, max(crop.left, crop.right, crop.top, crop.bottom) < 1 << 20, crop.left + crop.right < width, crop.top + crop.bottom < height else { throw .damaged }
     }
     private static func skipProfile(_ b: inout FilmBits, _ layers: Int) {
         b.skip(88)

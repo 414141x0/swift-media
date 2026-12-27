@@ -109,8 +109,8 @@ public struct Still: Sendable {
         return Picture(width: c.width, height: c.height, time: 0, colors: colors, bits: p.bits, frame: p.frame, left: p.left + c.left, top: p.top + c.top)
     }
     private static func whole(_ all: [Picture], _ item: StillItem, _ part: StillItem, _ colors: PictureColors) throws(MediaError) -> Picture {
-        guard let first = all.first, case .wide(_, let bits) = first.frame, all.allSatisfy({ $0.width == first.width && $0.height == first.height && $0.bits == first.bits }) else { throw .damaged }
-        if all.count == 1 { return Picture(width: min(first.width, item.width), height: min(first.height, item.height), time: 0, colors: colors, bits: first.bits, frame: first.frame, left: first.left, top: first.top) }
+        guard let first = all.first, case .wide(_, let bits) = first.frame, all.allSatisfy({ $0.width == first.width && $0.height == first.height && $0.bits == first.bits }), first.width * all.count >= item.width, first.height * all.count >= item.height else { throw .damaged }
+        if all.count == 1 { return Picture(width: item.width, height: item.height, time: 0, colors: colors, bits: first.bits, frame: first.frame, left: first.left, top: first.top) }
         guard first.width == part.width, first.height == part.height else { throw .damaged }
         let across = (item.width + part.width - 1) / part.width, down = all.count / across
         let layout = PictureLayout(width: across * part.width, height: down * part.height, border: 16)

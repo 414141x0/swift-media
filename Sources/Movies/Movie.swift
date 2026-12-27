@@ -168,7 +168,9 @@ extension MovieTrack {
             f.skip(6); channels = f.take(2); bits = f.take(2); f.skip(4); rate = f.take(4) >> 16
             skip = version == 1 ? 44 : 28
             if version == 2 {
-                f.skip(4); rate = Int(Double(bitPattern: UInt64(bitPattern: Int64(f.take(8))))); channels = f.take(4); f.skip(4); bits = f.take(4)
+                f.skip(4)
+                let r = Double(bitPattern: UInt64(bitPattern: Int64(f.take(8))))
+                rate = 1...1e6 ~= r ? Int(r) : 0; channels = f.take(4); f.skip(4); bits = f.take(4)
                 skip = 64
             }
         }

@@ -104,7 +104,7 @@ func file(_ name: String) throws -> [UInt8] {
         let whole = try file(name)
         var x: UInt64 = 0x9E37_79B9_7F4A_7C15
         func random(_ n: Int) -> Int { x ^= x << 13; x ^= x >> 7; x ^= x << 17; return Int(x >> 1) % n }
-        for round in 0..<12 {
+        for round in 0..<40 {
             var d = whole
             for _ in 0...random(10) { d[round % 3 == 0 ? random(min(400, d.count)) : random(d.count)] = UInt8(random(256)) }
             if round % 4 == 0 { d.removeLast(random(d.count / 2)) }

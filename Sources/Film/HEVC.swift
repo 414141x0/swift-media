@@ -156,7 +156,7 @@ struct HEVCDecoder: ~Copyable {
         guard let i = kept.indices.filter({ kept[$0].isWaiting }).min(by: { kept[$0].frame.order < kept[$1].frame.order }) else { return }
         kept[i].isWaiting = false
         let k = kept[i], l = k.frame.layout
-        finished.append(Picture(width: l.width - 2 * (k.crop.left + k.crop.right), height: l.height - 2 * (k.crop.top + k.crop.bottom), time: k.time, colors: k.colors, bits: k.bits[0], frame: .wide(k.frame, k.bits), left: 2 * k.crop.left, top: 2 * k.crop.top))
+        finished.append(Picture(width: l.width - k.crop.left - k.crop.right, height: l.height - k.crop.top - k.crop.bottom, time: k.time, colors: k.colors, bits: k.bits[0], frame: .wide(k.frame, k.bits), left: k.crop.left, top: k.crop.top))
         if !k.isReference { kept.remove(at: i) }
     }
     private mutating func empty() { while kept.contains(where: { $0.isWaiting }) { show() } }

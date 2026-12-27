@@ -147,6 +147,11 @@ struct HEVCBlocks: ~Copyable {
         while true {
             tree = order[t]; treeX = tree % wide; treeY = tree / wide
             let isTile = t == 0 || tileOf[order[t - 1]] != tileOf[tree], isRow = l.isRowByRow && columns.contains(treeX)
+            if partOf[tree] >= 0 {
+                // It comes again, which only happens in damaged films. Nothing of it is known any more.
+                let n = 1 << (film.tree - 2), from = treeY * n * wide4 + treeX * n
+                for y in 0..<n { for x in 0..<n { notes[from + y * wide4 + x] = 0 } }
+            }
             partOf[tree] = partNumber
             if isTile { begin(p, l) } else if isRow {
                 // What was learned after the second block of the row above, if that is there.

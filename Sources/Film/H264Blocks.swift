@@ -236,7 +236,11 @@ struct H264Blocks: ~Copyable {
             let k = l &<< 6, vs = l &* wide &* high &* 16 &+ first, ps = l &* wide &* high &* 4 &+ corner
             do {
                 var m = motion.vectors.mutableSpan
-                for i in 0..<16 { m[vs &+ (i &>> 2) &* row &+ i & 3] = v[(k &+ cell(i & 3, i &>> 2)) & 127] }
+                var d = m.mutableBytes
+                for i in 0..<4 {
+                    let a = k &+ cell(0, i), r = SIMD8(lowHalf: SIMD4(lowHalf: v[a & 127], highHalf: v[(a &+ 1) & 127]), highHalf: SIMD4(lowHalf: v[(a &+ 2) & 127], highHalf: v[(a &+ 3) & 127]))
+                    d.storeBytes(of: r, toByteOffset: (vs &+ i &* row) &* 4, as: SIMD8<Int16>.self)
+                }
             }
             for i in 0..<4 {
                 let p = places[(k &+ cell((i & 1) &* 2, i & 2)) & 127], at = ps &+ (i &>> 1) &* half &+ i & 1

@@ -35,7 +35,7 @@ extension Blocks {
     /// All bits where `a` is less than `b`.
     @inline(__always) static func less(_ a: W, _ b: W) -> W { (a &- b) &>> 15 }
     @inline(__always) static func pick(_ m: W, _ a: W, _ b: W) -> W { a & m | b & ~m }
-    @inline(__always) static func limit(_ v: W, _ l: W) -> W { v.clamped(lowerBound: .zero &- l, upperBound: l) }
+    @inline(__always) static func limit(_ v: W, _ l: W) -> W { let a = pick(less(l, v), l, v), b = .zero &- l; return pick(less(a, b), b, a) }
 
     /// Smooths brightness, or colour, along 16 pixels. Returns whether anything has to change.
     /// - Parameters:
@@ -45,20 +45,20 @@ extension Blocks {
         let p2 = wide(s[1]), p1 = wide(s[2]), p0 = wide(s[3]), q0 = wide(s[4]), q1 = wide(s[5]), q2 = wide(s[6])
         let a = W(repeating: Int16(alpha)), b = W(repeating: Int16(beta))
         let isEdge = less(distance(p0, q0), a) & less(distance(p1, p0), b) & less(distance(q1, q0), b)
-        if isEdge.min() == 0 { return false }
+        if isEdge.wrappedSum() == 0 { return false }
         if isStrong {
             if isColor {
-                s[3] = B(truncatingIfNeeded: pick(isEdge, (p1 &+ p1 &+ p0 &+ q1 &+ 2) &>> 2, p0)); s[4] = B(truncatingIfNeeded: pick(isEdge, (q1 &+ q1 &+ q0 &+ p1 &+ 2) &>> 2, q0))
+                s[3] = low(pick(isEdge, (p1 &+ p1 &+ p0 &+ q1 &+ 2) &>> 2, p0)); s[4] = low(pick(isEdge, (q1 &+ q1 &+ q0 &+ p1 &+ 2) &>> 2, q0))
                 return true
             }
             let p3 = wide(s[0]), q3 = wide(s[7]), isNear = less(distance(p0, q0), (a &>> 2) &+ 2), sum = p0 &+ q0
             let p = isNear & less(distance(p2, p0), b), q = isNear & less(distance(q2, q0), b)
-            s[3] = B(truncatingIfNeeded: pick(isEdge, pick(p, (p2 &+ 2 &* p1 &+ 2 &* sum &+ q1 &+ 4) &>> 3, (2 &* p1 &+ p0 &+ q1 &+ 2) &>> 2), p0))
-            s[2] = B(truncatingIfNeeded: pick(isEdge & p, (p2 &+ p1 &+ sum &+ 2) &>> 2, p1))
-            s[1] = B(truncatingIfNeeded: pick(isEdge & p, (2 &* p3 &+ 3 &* p2 &+ p1 &+ sum &+ 4) &>> 3, p2))
-            s[4] = B(truncatingIfNeeded: pick(isEdge, pick(q, (q2 &+ 2 &* q1 &+ 2 &* sum &+ p1 &+ 4) &>> 3, (2 &* q1 &+ q0 &+ p1 &+ 2) &>> 2), q0))
-            s[5] = B(truncatingIfNeeded: pick(isEdge & q, (q2 &+ q1 &+ sum &+ 2) &>> 2, q1))
-            s[6] = B(truncatingIfNeeded: pick(isEdge & q, (2 &* q3 &+ 3 &* q2 &+ q1 &+ sum &+ 4) &>> 3, q2))
+            s[3] = low(pick(isEdge, pick(p, (p2 &+ 2 &* p1 &+ 2 &* sum &+ q1 &+ 4) &>> 3, (2 &* p1 &+ p0 &+ q1 &+ 2) &>> 2), p0))
+            s[2] = low(pick(isEdge & p, (p2 &+ p1 &+ sum &+ 2) &>> 2, p1))
+            s[1] = low(pick(isEdge & p, (2 &* p3 &+ 3 &* p2 &+ p1 &+ sum &+ 4) &>> 3, p2))
+            s[4] = low(pick(isEdge, pick(q, (q2 &+ 2 &* q1 &+ 2 &* sum &+ p1 &+ 4) &>> 3, (2 &* q1 &+ q0 &+ p1 &+ 2) &>> 2), q0))
+            s[5] = low(pick(isEdge & q, (q2 &+ q1 &+ sum &+ 2) &>> 2, q1))
+            s[6] = low(pick(isEdge & q, (2 &* q3 &+ 3 &* q2 &+ q1 &+ sum &+ 4) &>> 3, q2))
             return true
         }
         let isOn = isEdge & ~(limits &>> 15), l = limits & isOn
@@ -70,8 +70,8 @@ extension Blocks {
         let p = less(distance(p2, p0), b) & isOn, q = less(distance(q2, q0), b) & isOn, middle = (p0 &+ q0 &+ 1) &>> 1
         // What is less than a limit is -1, which makes it one larger.
         let d = limit((((q0 &- p0) &<< 2) &+ (p1 &- q1) &+ 4) &>> 3, l &- p &- q)
-        s[2] = B(truncatingIfNeeded: p1 &+ (limit((p2 &+ middle &- (p1 &<< 1)) &>> 1, l) & p))
-        s[5] = B(truncatingIfNeeded: q1 &+ (limit((q2 &+ middle &- (q1 &<< 1)) &>> 1, l) & q))
+        s[2] = low(p1 &+ (limit((p2 &+ middle &- (p1 &<< 1)) &>> 1, l) & p))
+        s[5] = low(q1 &+ (limit((q2 &+ middle &- (q1 &<< 1)) &>> 1, l) & q))
         s[3] = narrow(p0 &+ d); s[4] = narrow(q0 &- d)
         return true
     }
@@ -161,7 +161,12 @@ extension H264Blocks {
         if !isIntra {
             two.left = n | n &<< 1 & 0xEEEE | (x > 0 ? numbered[at &- 1] &>> 3 & 0x1111 : 0)
             two.top = n | n &<< 4 | (y > 0 ? numbered[at &- wide] &>> 12 : 0)
-            one = different(x, y)
+            if flags[at] & 16 != 0, x == 0 || flags[at &- 1] & 16 != 0, y == 0 || flags[at &- wide] & 16 != 0 {
+                if x > 0, isApart(x, y, x &- 1, y) { one.left = 0x1111 }
+                if y > 0, isApart(x, y, x, y &- 1) { one.top = 0xF }
+                // Nothing to be seen is what most blocks have.
+                if n == 0, two.left & 0x1111 | two.top & 0xF | one.left | one.top == 0, x == 0 || !kinds[at &- 1].isIntra, y == 0 || !kinds[at &- wide].isIntra { return }
+            } else { one = different(x, y) }
         }
         for isDown in [true, false] {
             let other = isDown ? at &- 1 : at &- wide, along = isDown ? 4 : 4 &* layout.stride, colorAlong = isDown ? 4 : 4 &* layout.colorStride
@@ -214,6 +219,18 @@ extension H264Blocks {
         return Blocks.Edge4(isOn: true, alpha: alpha, beta: beta, limits: limits, isStrong: isStrong)
     }
 
+    /// Whether two blocks, each of one piece, come from different places.
+    @inline(__always) private mutating func isApart(_ x: Int, _ y: Int, _ x1: Int, _ y1: Int) -> Bool {
+        let half = wide &* 2, all = wide &* high &* 4, p = y &* 2 &* half &+ x &* 2, q = y1 &* 2 &* half &+ x1 &* 2, v = y &* 8 &* half &+ x &* 4, w = y1 &* 8 &* half &+ x1 &* 4
+        let a0 = motion.pictures[p], a1 = motion.pictures[p &+ all], b0 = motion.pictures[q], b1 = motion.pictures[q &+ all]
+        @inline(__always) func far(_ i: Int, _ j: Int) -> Bool {
+            let a = motion.vectors[i], b = motion.vectors[j], d = Int(a.x) &- Int(b.x), e = Int(a.y) &- Int(b.y)
+            return UInt(bitPattern: d &+ 3) > 6 || UInt(bitPattern: e &+ 3) > 6
+        }
+        let u = all &* 4, isStraight = a0 == b0 && a1 == b1, isCrossed = a0 == b1 && a1 == b0
+        if isStraight, !(far(v, w) || far(v &+ u, w &+ u)) { return false }
+        return !(isCrossed && !(far(v, w &+ u) || far(v &+ u, w)))
+    }
     /// Which small blocks of a block come from another picture than those at the left and above, or from farther than a pixel away.
     private mutating func different(_ x: Int, _ y: Int) -> Edges {
         let half = wide &* 2, all = wide &* high &* 4, q = y &* 2 &* half &+ x &* 2, pictures = motion.pictures.span, vectors = motion.vectors.span.bytes

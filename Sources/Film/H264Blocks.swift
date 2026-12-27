@@ -48,6 +48,7 @@ struct H264Blocks: ~Copyable {
     private var colorCount = InlineArray<64, UInt8>(repeating: 0)
     private var numbers = InlineArray<512, Int16>(repeating: 0), means = InlineArray<64, Int32>(repeating: 0)
     private var isMean = InlineArray<32, UInt8>(repeating: 0)
+    private var found = InlineArray<64, UInt8>(repeating: 0), values = InlineArray<64, Int32>(repeating: 0)
     private var rows = Rows(repeating: .zero), rows2 = Rows(repeating: .zero)
     private static let zigzag4: InlineArray<16, UInt8> = InlineArray { H264Matrices.zigzag4[$0] }
     private let zigzag4: InlineArray<16, UInt8>, zigzag8: InlineArray<64, UInt8>, place8: InlineArray<64, UInt8>, last8: InlineArray<64, UInt8>
@@ -391,7 +392,7 @@ struct H264Blocks: ~Copyable {
     }
     /// Where a piece is expected to have come from: like most of those around it.
     /// - Parameter shape: 1 for the upper or lower half of a block, 2 for the left or right one.
-    private func guess(_ l: Int, _ place: Int8, _ i: Int, _ j: Int, _ w: Int, _ shape: Int) -> V {
+    private mutating func guess(_ l: Int, _ place: Int8, _ i: Int, _ j: Int, _ w: Int, _ shape: Int) -> V {
         let k = l << 6, a = (k + cell(i - 1, j)) & 127, b = (k + cell(i, j - 1)) & 127
         var c = (k + cell(i + w, j - 1)) & 127
         if j == 0 ? places[c] == -2 : !isDone(i + w, j - 1, before: i, j) { c = (k + cell(i - 1, j - 1)) & 127 }
@@ -577,7 +578,7 @@ struct H264Blocks: ~Copyable {
         make(parts, whole, hasEights)
         return true
     }
-    private func colorScale(_ c: Int) -> Int { Int(H264Tables.colorScale[min(max(scale + look!.colorOffsets[c], 0), 51)]) }
+    private mutating func colorScale(_ c: Int) -> Int { Int(H264Tables.colorScale[min(max(scale + look!.colorOffsets[c], 0), 51)]) }
 
     private mutating func readNumbers(_ parts: Int, _ isWhole: Bool, _ hasEights: Bool) -> Bool {
         let isIntra = kinds[at].isIntra, isArithmetic = look!.isArithmetic
@@ -673,7 +674,7 @@ struct H264Blocks: ~Copyable {
         for i in 0..<16 { means[i] = 0 }
     }
     /// How many numbers a small block is expected to have.
-    private func expected(_ i: Int, _ j: Int) -> Int {
+    private mutating func expected(_ i: Int, _ j: Int) -> Int {
         let l = Int(count[cell(i - 1, j) & 63]), t = Int(count[cell(i, j - 1) & 63])
         return l < 64 && t < 64 ? (l + t + 1) >> 1 : l < 64 ? l : t < 64 ? t : 0
     }
@@ -685,40 +686,15 @@ struct H264Blocks: ~Copyable {
         default: let k = Int(zigzag8[i & 63]); numbers[(base &+ k) & 511] = Int16(truncatingIfNeeded: (v &* factors8[factors &+ k] &+ 32) &>> 6)
         }
     }
-    /// The numbers of a small block, of one of six kinds. Which ones aren't 0 comes first, then how large they are, from the last on.
+    /// The numbers of a small block, of one of six kinds.
     private mutating func arithmetic(_ kind: Int, _ base: Int, _ n: Int, _ factors: Int, _ mode: Int) -> Int {
         let place = [105, 120, 134, 149, 152, 402][kind], last = [166, 181, 195, 210, 213, 417][kind], size = [227, 237, 247, 257, 266, 426][kind]
-        var found = InlineArray<64, UInt8>(repeating: 0), k = 0, i = 0
+        let most = kind == 3 ? 3 : 4, first = n == 15 ? 1 : 0, k: Int
         if kind == 5 {
-            while i < 63 {
-                if reader.bit(place &+ Int(place8[i & 63])) == 1 { found[k & 63] = UInt8(i); k &+= 1; if reader.bit(last &+ Int(last8[i & 63])) == 1 { break } }
-                i &+= 1
-            }
-        } else {
-            while i < n &- 1 {
-                if reader.bit(place &+ i) == 1 { found[k & 63] = UInt8(i); k &+= 1; if reader.bit(last &+ i) == 1 { break } }
-                i &+= 1
-            }
-        }
-        if i == n &- 1 { found[k & 63] = UInt8(i); k &+= 1 }
-        let first = n == 15 ? 1 : 0, most = kind == 3 ? 3 : 4
-        var ones = 0, more = 0, c = k &- 1
-        while c >= 0 {
-            var v: Int32 = 1
-            if reader.bit(size &+ (more > 0 ? 0 : min(4, 1 &+ ones))) == 1 {
-                let s = size &+ 5 &+ min(most, more)
-                v = 2
-                while v < 15, reader.bit(s) == 1 { v &+= 1 }
-                if v == 15 {
-                    var e = 0
-                    while e < 24, reader.even() == 1 { v &+= 1 &<< Int32(e); e &+= 1 }
-                    v &+= Int32(truncatingIfNeeded: reader.even(e))
-                }
-                more &+= 1
-            } else { ones &+= 1 }
-            put(reader.even() == 1 ? 0 &- v : v, Int(found[c & 63]) &+ first, base, factors, mode)
-            c &-= 1
-        }
+            let place8 = place8, last8 = last8
+            k = reader.numbers(64, at: place, last, size, most: most, &found, &values) { (Int(place8[$0 & 63]), Int(last8[$0 & 63])) }
+        } else { k = reader.numbers(n, at: place, last, size, most: most, &found, &values) { ($0, $0) } }
+        for i in 0..<k { put(values[i & 63], Int(found[i & 63]) &+ first, base, factors, mode) }
         return k
     }
 

@@ -124,6 +124,8 @@ struct HEVCBlocks: ~Copyable {
         part = p; look = l; self.now = now
         if p.isFirst || order.isEmpty || columns != tiles.columns || rows != tiles.rows { setTiles(tiles) }
         if !p.isContinued {
+            // Without any pictures to be made from, there is nothing to begin with.
+            guard p.kind == .whole || lists[0].count == p.counts[0] && lists[1].count == p.counts[1] else { return false }
             self.lists = lists
             partNumber += 1
             var s = PartLook(isSharp: p.isSharp, beta: p.beta, limit: p.limit, joins: p.joins, joinsTiles: l.joinsTiles, colorOffsets: l.colorOffsets, orders: InlineArray(repeating: 0), kinds: InlineArray(repeating: -1))

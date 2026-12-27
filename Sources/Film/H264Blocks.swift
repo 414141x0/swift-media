@@ -291,7 +291,7 @@ struct H264Blocks: ~Copyable {
                 kinds[at] = hasEights ? .middle : .small
                 readDirections(hasEights)
             } else { kinds[at] = .whole; isWhole = true; parts = (k > 12 ? 15 : 0) | ((k - 1) / 4 % 3) << 4 }
-            colorKinds[at] = film.colorKind > 0 ? UInt8(readColorKind()) : 0
+            colorKinds[at] = film.colorKind > 0 ? UInt8(min(readColorKind(), 4)) : 0
             if colorKinds[at] > 3 { return false }
             keepNoMotion()
             if p.kind != .whole { forgetMotion() }
@@ -604,6 +604,7 @@ struct H264Blocks: ~Copyable {
                 d = d & 1 == 1 ? (d + 1) >> 1 : -(d >> 1)
                 lastChange = d
             } else { d = bits.signedNumber() }
+            if abs(d) > 52 { return false }
             scale = (scale + d + 104) % 52
             guard readNumbers(parts, whole >= 0, hasEights) else { return false }
         } else { lastChange = 0 }

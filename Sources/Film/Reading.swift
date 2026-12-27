@@ -145,11 +145,12 @@ struct Arithmetic {
         p.value = p.value &- edge & (0 &- isAbove)
         return Int(truncatingIfNeeded: isAbove)
     }
-    /// Up to 16 of those. Each says whether half of what is left is reached, so together they are a quotient.
+    /// Up to 16 of those. Each says whether half of what is left is reached, so together they are a quotient,
+    /// which is only larger than it can be if data are damaged.
     @inline(__always) static func even(_ n: Int, _ p: inout Place, _ d: borrowing RawSpan) -> Int {
         if p.spare < 17 { fill(&p, d) }
         p.spare &-= n
-        let part = p.range &<< UInt64(p.spare), v = p.value / part
+        let part = p.range &<< UInt64(p.spare), v = min(p.value / part, 1 &<< UInt64(n) &- 1)
         p.value &-= v &* part
         return Int(truncatingIfNeeded: v)
     }

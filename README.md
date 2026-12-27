@@ -1,0 +1,60 @@
+# swift-media
+
+Sound, films and the photos that phones take, decoded on the processor. Written from scratch in memory-safe Swift, works in Embedded Swift, and depends on nothing.
+
+```swift
+import Film
+import Sound
+
+let sound = try SoundFile(bytes)                   // [UInt8]
+sound.rate; sound.channels; sound.duration
+let all = await sound.concurrentSamples()          // [Float], channel by channel within each sample
+let second = sound.samples(44100..<88200)
+
+var film = try FilmReader(bytes)
+film.seek(to: 1200)                                // In units of film.track
+while let picture = try film.next() {
+    picture.time; picture.width; picture.pixels()  // Red, green, blue and 255 for each pixel
+}
+
+let photo = try Still(bytes)
+let pixels = try await photo.concurrentPixels()    // Upright, with how opaque each pixel is
+```
+
+| Module | |
+|---|---|
+| `Sound` | MP3 and its older layers, AAC (LC), FLAC, Apple Lossless, and sound that isn't compressed in WAV, RF64, AIFF, AIFF-C, AU and CAF. `SoundReader` reads piece by piece into memory of yours, for playing |
+| `Film` | H.264 and H.265 in MP4 and MOV files or on their own, and HEIC photos |
+| `Movies` | What is in MP4, MOV, M4A and HEIF files: tracks, samples, titles, covers, items and their properties |
+
+## How right it is
+
+- H.264: all 99 of the standard's test films that are progressive, with eight bits and colours for every 2 by 2 pixels, come out bit for bit as from FFmpeg.
+- H.265: so do all 142 test films of the first edition, with 8 and 10 bits. FFmpeg doesn't read one of them; there every picture has the checksum that its film gives for it.
+- FLAC, Apple Lossless and plain sound are exact. MP3 and AAC differ from FFmpeg by less than two millionths.
+- Damaged files are refused or show something. Tens of thousands of them, each damaged at random, are part of how this was made, and some of the tests.
+
+## How fast it is
+
+On one core of an M4 Pro, unless it says more:
+
+| | swift-media | Others |
+|---|---|---|
+| 1920 by 1080, H.264, 9 Mbit/s | 149 pictures a second | FFmpeg on one core, in assembly: 217 |
+| 1920 by 1080, H.265, 1.8 Mbit/s | 375 pictures a second | FFmpeg on one core, in assembly: 490 |
+| HEIC, 6016 by 6016 | 0.85 s; 0.11 s on all cores | ImageIO with Apple's hardware: 0.19 s |
+| 2 minutes of MP3 | 72 ms | AudioToolbox: 86 ms |
+| 2 minutes of AAC | 36 ms | AudioToolbox: 35 to 46 ms |
+| 2 minutes of FLAC | 63 ms | AudioToolbox: 90 ms |
+
+## What is missing
+
+Interlaced H.264, more than 8 bits in H.264 or 10 in H.265, colours for every pixel or every other one, AV1 and AVIF, VP8 and VP9 films, Matroska and WebM, Opus, Vorbis, the upper half of HE-AAC, and all writing but of WAV files. A film is decoded on one core; photos and sound can use all of them.
+
+## Patents
+
+H.264, H.265 and HEIC are covered by patents in many countries. Who ships a decoder for them may need a licence, however it was written. The licence of this package covers its code only.
+
+## Checks
+
+`swift test -c release -Xswiftc -enable-testing` runs the tests, and `Tools/audit.sh` compiles all of it as Embedded Swift with strict memory safety and looks for unsafe code.

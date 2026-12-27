@@ -100,7 +100,9 @@ struct PackedSound {
             let name = FourLetters(d.load(fromByteOffset: i, as: UInt32.self, .bigEndian)), n = Int(d.load(fromByteOffset: i + 4, as: Int64.self, .bigEndian)), at = i + 12
             let last = n < 0 || n > d.byteCount - at ? d.byteCount : at + n
             if name == "desc", last - at >= 32 {
-                rate = Int(Double(bitPattern: d.load(fromByteOffset: at, as: UInt64.self, .bigEndian)))
+                let r = Double(bitPattern: d.load(fromByteOffset: at, as: UInt64.self, .bigEndian))
+                guard 1...1e6 ~= r else { throw .damaged }
+                rate = Int(r)
                 func word(_ k: Int) -> Int { Int(d.load(fromByteOffset: at + k, as: UInt32.self, .bigEndian)) }
                 kind = FourLetters(UInt32(word(8))); flags = word(12); bytes = word(16); packets.size = word(20); channels = word(24); bits = word(28)
             } else if name == "kuki" { cookie = at..<last } else if name == "pakt" { table = at..<last } else if name == "data" { start = min(at + 4, last); end = last }

@@ -68,9 +68,9 @@ struct HEVCDecoder: ~Copyable {
             if u.data.first ?? 0 >= 128 { finish() }
             let p = try HEVCPart(&b, type, films, looks, part)
             if p.isFirst { guard try start(p, type, u.head & 7 - 1) else { return } }
-            guard part != nil else { return }
+            guard part != nil, let l = looks[p.look], filmData[l.film] == startedData else { return }
             part = p
-            _ = blocks!.decode(u.data, b.position, p, looks[p.look]!, lists(p), order: order, tiles)
+            _ = blocks!.decode(u.data, b.position, p, l, lists(p), order: order, tiles)
         default: break
         }
     }
@@ -93,7 +93,11 @@ struct HEVCDecoder: ~Copyable {
             empty(); kept = []
         }
         isBeginning = false
-        if film == nil || filmData[l.film]! != startedData { blocks = HEVCBlocks(f); film = f; startedData = filmData[l.film]! }
+        if film == nil || filmData[l.film]! != startedData {
+            // Pictures of another film are of no use for this one.
+            if !isFresh { empty(); kept = [] }
+            blocks = HEVCBlocks(f); film = f; startedData = filmData[l.film]!
+        }
         tiles = try l.tiles(f.wide, f.high)
         isShown = p.isShown
         findPictures(p, f)

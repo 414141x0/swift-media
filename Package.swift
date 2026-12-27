@@ -17,5 +17,6 @@ let package = Package(
         .target(name: "Movies", dependencies: ["MediaBits"], swiftSettings: settings),
         .target(name: "Film", dependencies: ["MediaBits", "Movies"], swiftSettings: settings),
         .target(name: "Sound", dependencies: ["MediaBits", "Movies"], swiftSettings: settings),
+        .testTarget(name: "MediaTests", dependencies: ["Sound", "Movies", "Film"], resources: [.copy("Files")], swiftSettings: settings),
     ]
 )

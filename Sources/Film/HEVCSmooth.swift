@@ -5,19 +5,44 @@ extension HEVCBlocks {
     private typealias S = SIMD4<Int32>
 
     mutating func smooth() {
-        for isDown in [true, false] {
-            for c in 0..<(film.colorKind > 0 ? 3 : 1) { smoothEdges(c, isDown) }
+        let count = film.colorKind > 0 ? 3 : 1
+        if looks.contains(where: { !$0.isSharp }) {
+            findStrengths()
+            for c in 0..<count { smoothEdges(c, isDown: true); smoothEdges(c, isDown: false) }
         }
-        if hasSoftening { for c in 0..<(film.colorKind > 0 ? 3 : 1) { correct(c) } }
+        if hasSoftening { for c in 0..<count { correct(c) } }
     }
 
-    /// How strong an edge is: 2 beside pixels that were guessed from others around them, 1 beside numbers or where motion differs, or 0.
-    @inline(__always) private func strength(_ i: Int, _ before: Int, _ hasNumbers: Bool) -> Int {
+    /// Replaces where edges are by how strong they are: 2 beside pixels that were guessed from others around them, 1 beside numbers or
+    /// where motion differs, or 0. Those at the left have the lowest two bits, and those above the next.
+    private mutating func findStrengths() {
+        let w = (film.width + 3) / 4, h = (film.height + 3) / 4, shift = film.tree - 2, notes = notes, moved = moved, n = notes.span, m = moved.span
+        var isSharp = false, last: Int32 = -1
+        for y in 0..<h {
+            for x in 0..<w {
+                let i = y &* wide4 &+ x, e = edges[i]
+                if e == 0 { continue }
+                let t = (y &>> shift) &* wide &+ x &>> shift, mask = 1 &<< shift &- 1
+                if partOf[t] != last { last = partOf[t]; isSharp = last < 0 || looks[Int(last)].isSharp }
+                var s: UInt8 = 0
+                if !isSharp {
+                    if e & 5 != 0, x & mask != 0 || knows(t, t &- 1) { s = Self.strength(n, m, i, i &- 1, e & 1 != 0) }
+                    if e & 10 != 0, y & mask != 0 || knows(t, t &- wide) { s |= Self.strength(n, m, i, i &- wide4, e & 2 != 0) &<< 2 }
+                }
+                edges[i] = s
+            }
+        }
+    }
+    /// Whether the edge between two of the largest blocks is smoothed. The later one says so.
+    private mutating func knows(_ t: Int, _ before: Int) -> Bool {
+        guard t % wide > 0 || before != t - 1, before >= 0, partOf[before] >= 0 else { return false }
+        return (partOf[t] == partOf[before] || looks[Int(partOf[t])].joins) && (tileOf[t] == tileOf[before] || looks[Int(partOf[t])].joinsTiles)
+    }
+    @inline(__always) private static func strength(_ notes: Span<UInt8>, _ moved: Span<Moved>, _ i: Int, _ before: Int, _ hasNumbers: Bool) -> UInt8 {
         let a = notes[i], b = notes[before]
         if (a | b) & 2 != 0 { return 2 }
         if hasNumbers, (a | b) & 16 != 0 { return 1 }
         let m = moved[i], n = moved[before]
-        if m == n { return 0 }
         @inline(__always) func isFar(_ a: SIMD2<Int16>, _ b: SIMD2<Int16>) -> Bool { abs(Int(a.x) &- Int(b.x)) > 3 || abs(Int(a.y) &- Int(b.y)) > 3 }
         let (p0, p1, q0, q1) = (m.pictures[0], m.pictures[1], n.pictures[0], n.pictures[1])
         if (p0 >= 0) == (p1 >= 0) {
@@ -29,29 +54,32 @@ extension HEVCBlocks {
         return isFar(p0 >= 0 ? m.v.lowHalf : m.v.highHalf, q0 >= 0 ? n.v.lowHalf : n.v.highHalf) ? 1 : 0
     }
 
-    private mutating func smoothEdges(_ c: Int, _ isDown: Bool) {
+    private mutating func smoothEdges(_ c: Int, isDown: Bool) {
         // Edges are eight pixels apart, of colours too.
-        let w = (film.width + 3) / 4, h = (film.height + 3) / 4, apart = c == 0 ? 2 : 4, shift = film.tree - 2
-        let bits = c == 0 ? film.bits : film.colorBits, stride = c == 0 ? layout.stride : colorLayout, mask: UInt8 = isDown ? 5 : 10
-        for y in Swift.stride(from: isDown ? 0 : apart, to: h, by: isDown ? 1 : apart) {
-            for x in Swift.stride(from: isDown ? apart : 0, to: w, by: isDown ? apart : 1) {
-                let i = y &* wide4 &+ x, e = edges[i] & mask
-                if e == 0 { continue }
-                let before = isDown ? i &- 1 : i &- wide4, b = strength(i, before, e & 3 != 0)
-                if b == 0 || c > 0 && b < 2 { continue }
-                let t = (y &>> shift) &* wide &+ x &>> shift, u = isDown ? (y &>> shift) &* wide &+ (x &- 1) &>> shift : ((y &- 1) &>> shift) &* wide &+ x &>> shift
-                guard partOf[t] >= 0, partOf[u] >= 0 else { continue }
-                let l = looks[Int(partOf[t])]
-                if l.isSharp || t != u && (partOf[t] != partOf[u] && !l.joins || tileOf[t] != tileOf[u] && !l.joinsTiles) { continue }
-                let near = (Int(scales[i]) &+ Int(scales[before]) &+ 1) &>> 1, keeps = (notes[before] & 8 != 0, notes[i] & 8 != 0)
-                if c == 0 {
-                    let beta = Int32(HEVCTables.beta[min(max(near + l.beta, 0), 51)]) << Int32(bits - 8), limit = Int32(HEVCTables.limits[min(max(near + 2 * (b - 1) + l.limit, 0), 53)]) << Int32(bits - 8)
-                    Self.smoothBright(&planes[0], layout.start &+ y &* 4 &* stride &+ x &* 4, isDown ? 1 : stride, isDown ? stride : 1, beta, limit, keeps, bits)
-                } else {
-                    let q = Self.colorScale(near + l.colorOffsets[c - 1]), limit = Int32(HEVCTables.limits[min(max(q + 2 + l.limit, 0), 53)]) << Int32(bits - 8)
-                    if limit > 0 { Self.smoothColor(&planes[c], layout.colorStart &+ y &* 2 &* stride &+ x &* 2, isDown ? 1 : stride, isDown ? stride : 1, limit, keeps, bits) }
+        let w = (film.width + 3) / 4, h = (film.height + 3) / 4, apart = c == 0 ? 2 : 4, shift = film.tree - 2, up = Int32((c == 0 ? film.bits : film.colorBits) - 8)
+        let bits = c == 0 ? film.bits : film.colorBits, stride = c == 0 ? layout.stride : colorLayout, down: UInt8 = isDown ? 0 : 2
+        let across = isDown ? 1 : stride, along = isDown ? stride : 1, xs = isDown ? apart : 1, ys = isDown ? 1 : apart
+        var last: Int32 = -1, addBeta = 0, addLimit = 0, addColor = 0
+        var y = isDown ? 0 : apart
+        while y < h {
+            var x = isDown ? apart : 0
+            while x < w {
+                let i = y &* wide4 &+ x, b = Int(edges[i] &>> down) & 3
+                if b > (c > 0 ? 1 : 0) {
+                    let t = partOf[(y &>> shift) &* wide &+ x &>> shift]
+                    if t != last { last = t; addBeta = looks[Int(t)].beta; addLimit = looks[Int(t)].limit; addColor = c > 0 ? looks[Int(t)].colorOffsets[c - 1] : 0 }
+                    let before = isDown ? i &- 1 : i &- wide4, near = (Int(scales[i]) &+ Int(scales[before]) &+ 1) &>> 1, keeps = (notes[before] & 8 != 0, notes[i] & 8 != 0)
+                    if c == 0 {
+                        let beta = Int32(HEVCTables.beta[min(max(near &+ addBeta, 0), 51)]) &<< up, limit = Int32(HEVCTables.limits[min(max(near &+ 2 &* (b &- 1) &+ addLimit, 0), 53)]) &<< up
+                        Self.smoothBright(&planes[0], layout.start &+ y &* 4 &* stride &+ x &* 4, across, along, beta, limit, keeps, bits)
+                    } else {
+                        let limit = Int32(HEVCTables.limits[min(max(Self.colorScale(near &+ addColor) &+ 2 &+ addLimit, 0), 53)]) &<< up
+                        if limit > 0 { Self.smoothColor(&planes[c], layout.colorStart &+ y &* 2 &* stride &+ x &* 2, across, along, limit, keeps, bits) }
+                    }
                 }
+                x &+= xs
             }
+            y &+= ys
         }
     }
     /// Smooths four pixels along an edge.
@@ -158,14 +186,13 @@ extension HEVCBlocks {
         }
     }
     /// Whether a block knows of all blocks around it.
-    private func isJoined(_ t: Int, _ bx: Int, _ by: Int) -> Bool {
-        for y in max(by - 1, 0)...min(by + 1, high - 1) { for x in max(bx - 1, 0)...min(bx + 1, wide - 1) where !joins(t, y * wide + x) { return false } }
+    private mutating func isJoined(_ t: Int, _ bx: Int, _ by: Int) -> Bool {
+        for y in max(by - 1, 0)...min(by + 1, high - 1) { for x in max(bx - 1, 0)...min(bx + 1, wide - 1) { if !joins(t, y * wide + x) { return false } } }
         return true
     }
-    private func joins(_ a: Int, _ b: Int) -> Bool {
+    private mutating func joins(_ a: Int, _ b: Int) -> Bool {
         if a == b || partOf[b] < 0 { return true }
-        let l = looks[Int(partOf[a])]
-        if tileOf[a] != tileOf[b], !l.joinsTiles { return false }
+        if tileOf[a] != tileOf[b], !looks[Int(partOf[a])].joinsTiles { return false }
         // Of two parts the later one says.
         return partOf[a] == partOf[b] || looks[Int(max(partOf[a], partOf[b]))].joins
     }

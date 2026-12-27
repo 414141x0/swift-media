@@ -14,14 +14,17 @@ enum WideBlocks {
     typealias U = SIMD8<UInt16>
 
     @inline(__always) static func load(_ d: borrowing RawSpan, _ i: Int) -> S { d.load(fromByteOffset: i &* 2, as: S.self) }
-    @inline(__always) static func wide(_ s: S) -> I { I(truncatingIfNeeded: s) }
+    // In halves, since a whole vector isn't always converted at once.
+    @inline(__always) static func wide(_ s: S) -> I { I(lowHalf: SIMD4(truncatingIfNeeded: s.lowHalf), highHalf: SIMD4(truncatingIfNeeded: s.highHalf)) }
+    @inline(__always) static func low(_ v: I) -> S { S(lowHalf: SIMD4(truncatingIfNeeded: v.lowHalf), highHalf: SIMD4(truncatingIfNeeded: v.highHalf)) }
     /// The numbers that are there with as many bits as there are.
     @inline(__always) static func limited(_ v: I) -> S {
-        let a = v.replacing(with: 32767, where: v .> 32767)
-        return S(truncatingIfNeeded: a.replacing(with: -32768, where: a .< -32768))
+        // What doesn't fit becomes the farthest number on its side.
+        let s = low(v), sign = low(v &>> 31), isFar = low(v &>> 15) ^ sign, far = sign ^ 32767, m = (isFar | (0 &- isFar)) &>> 15
+        return s & ~m | far & m
     }
     @inline(__always) static func within(_ v: S, _ most: Int16) -> S { let a = v & ~(v &>> 15), m = (S(repeating: most) &- a) &>> 15; return a & ~m | S(repeating: most) & m }
-    @inline(__always) static func within(_ v: I, _ most: Int32) -> S { let a = v & ~(v &>> 31), m = (I(repeating: most) &- a) &>> 31; return S(truncatingIfNeeded: a & ~m | I(repeating: most) & m) }
+    @inline(__always) static func within(_ v: I, _ most: Int32) -> S { let a = v & ~(v &>> 31), m = (I(repeating: most) &- a) &>> 31; return low(a & ~m | I(repeating: most) & m) }
     /// Writes up to eight numbers.
     @inline(__always) static func store(_ v: S, _ d: inout MutableRawSpan, _ i: Int, _ n: Int) {
         if n >= 8 { d.storeBytes(of: v, toByteOffset: i &* 2, as: S.self); return }
@@ -54,7 +57,7 @@ enum WideBlocks {
         @inline(__always) func full(_ i: Int, _ step: Int, _ c: InlineArray<8, Int16>) -> S {
             var s = wide(load(d, i &- before &* step)) &* Int32(c[0])
             for t in 1..<taps { s &+= wide(load(d, i &+ (t &- before) &* step)) &* Int32(c[t]) }
-            return S(truncatingIfNeeded: s &>> Int32(bits &- 8))
+            return low(s &>> Int32(bits &- 8))
         }
         if fx == 0 || fy == 0 {
             let step = fx == 0 ? stride : 1, c = fx == 0 ? cy : cx
@@ -71,7 +74,7 @@ enum WideBlocks {
             for r in 0..<h {
                 var s = wide(rows[r & 127]) &* Int32(cy[0])
                 for t in 1..<taps { s &+= wide(rows[(r &+ t) & 127]) &* Int32(cy[t]) }
-                out[(r &* 8 &+ k) & 511] = S(truncatingIfNeeded: s &>> 6)
+                out[(r &* 8 &+ k) & 511] = low(s &>> 6)
             }
         }
     }
@@ -79,14 +82,21 @@ enum WideBlocks {
     static func put(_ a: inout Middle, _ b: inout Middle, isBoth: Bool, _ p: inout [UInt16], _ at: Int, _ stride: Int, _ w: Int, _ h: Int, _ bits: Int) {
         var m = p.mutableSpan
         var d = m.mutableBytes
-        let most = Int16(1 << bits - 1), down = Int16(14 &- bits &+ (isBoth ? 1 : 0)), half = Int16(1) &<< (down &- 1)
-        for r in 0..<h {
-            for k in 0..<(w &+ 7) &>> 3 {
-                let i = (r &* 8 &+ k) & 511
-                let v = isBoth ? within((wide(a[i]) &+ wide(b[i]) &+ Int32(half)) &>> Int32(down), Int32(most)) : within((a[i] &+ half) &>> down, most)
-                store(v, &d, at &+ r &* stride &+ k &* 8, w &- k &* 8)
-            }
+        let most = Int16(1 << bits - 1), n = (w &+ 7) &>> 3
+        if isBoth {
+            let down = Int32(15 &- bits), half = Int32(1) &<< (down &- 1)
+            for r in 0..<h { for k in 0..<n { let i = (r &* 8 &+ k) & 511; store(within((wide(a[i]) &+ wide(b[i]) &+ half) &>> down, Int32(most)), &d, at &+ r &* stride &+ k &* 8, w &- k &* 8) } }
+        } else {
+            let down = Int16(14 &- bits), half = Int16(1) &<< (down &- 1)
+            for r in 0..<h { for k in 0..<n { let i = (r &* 8 &+ k) & 511; store(within((a[i] &+ half) &>> down, most), &d, at &+ r &* stride &+ k &* 8, w &- k &* 8) } }
         }
+    }
+    /// Takes pixels from another picture as they are.
+    static func copy(_ from: [UInt16], _ start: Int, _ p: inout [UInt16], _ at: Int, _ stride: Int, _ w: Int, _ h: Int) {
+        let s = from.span.bytes
+        var m = p.mutableSpan
+        var d = m.mutableBytes
+        for r in 0..<h { for k in 0..<(w &+ 7) &>> 3 { store(load(s, start &+ r &* stride &+ k &* 8), &d, at &+ r &* stride &+ k &* 8, w &- k &* 8) } }
     }
     /// The same where one is made lighter or darker.
     static func put(_ a: inout Middle, _ b: inout Middle, isBoth: Bool, _ x: Weight, _ y: Weight, _ shift: Int, _ p: inout [UInt16], _ at: Int, _ stride: Int, _ w: Int, _ h: Int, _ bits: Int) {
@@ -256,7 +266,7 @@ enum WideBlocks {
             if isSine { sine(&out) { load(s, $0 &* 32) } } else { wave(n, lastX, t, &out) { load(s, $0 &* 32 &+ y) } }
             for x in Swift.stride(from: 0, to: n, by: 8) {
                 var a = Eight(repeating: .zero)
-                for k in 0..<min(8, n) { a[k] = S(truncatingIfNeeded: (out[(x &+ k) & 31] &+ half) &>> down) }
+                for k in 0..<min(8, n) { a[k] = low((out[(x &+ k) & 31] &+ half) &>> down) }
                 Blocks.turn8(&a)
                 for k in 0..<min(8, n) {
                     let i = at &+ (y &+ k) &* stride &+ x

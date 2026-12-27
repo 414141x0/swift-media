@@ -434,9 +434,8 @@ struct HEVCBlocks: ~Copyable {
         var lx = 0, ly = 0
         while lx < most, reader.bit(Place.lastX &+ from &+ lx &>> shift, &r, d) == 1 { lx &+= 1 }
         while ly < most, reader.bit(Place.lastY &+ from &+ ly &>> shift, &r, d) == 1 { ly &+= 1 }
-        @inline(__always) func even(_ n: Int) -> Int { var v = 0; for _ in 0..<n { v = v &<< 1 | Arithmetic.even(&r, d) }; return v }
-        if lx > 3 { let n = lx >> 1 - 1; lx = (2 + lx & 1) << n + even(n) }
-        if ly > 3 { let n = ly >> 1 - 1; ly = (2 + ly & 1) << n + even(n) }
+        if lx > 3 { let n = lx >> 1 - 1; lx = (2 + lx & 1) << n + Arithmetic.even(n, &r, d) }
+        if ly > 3 { let n = ly >> 1 - 1; ly = (2 + ly & 1) << n + Arithmetic.even(n, &r, d) }
         if kind == 2 { swap(&lx, &ly) }
         // How large a number of 1 is.
         let step = Int32([40, 45, 51, 57, 64, 72][q % 6] << (q / 6)), down = Int32(bits + log - 5), half = Int32(1) << (down - 1)
@@ -489,14 +488,14 @@ struct HEVCBlocks: ~Copyable {
                 hadMore = i == 0
                 if large >= 0, reader.bit(Place.two &+ (c > 0 ? 4 : 0) &+ set, &r, d) == 1 { levels[large & 15] = 3 }
                 let isHidden = hidesSigns && Int(found[0]) &- Int(found[(count &- 1) & 15]) > 3, signs = count &- (isHidden ? 1 : 0)
-                let sign = even(signs) &<< (16 &- signs)
+                let sign = Arithmetic.even(signs, &r, d) &<< (16 &- signs)
                 var rice = 0, sum: Int32 = 0
                 for m in 0..<count {
                     var v = levels[m & 15]
                     if v == (m < 8 ? m == large ? 3 : 2 : 1) {
                         var t = 0
                         while t < 32, Arithmetic.even(&r, d) == 1 { t &+= 1 }
-                        v &+= Int32(truncatingIfNeeded: t < 4 ? t &<< rice &+ even(rice) : ((1 &<< (t &- 3)) &+ 3 &- 1) &<< rice &+ even(t &- 3 &+ rice))
+                        v &+= Int32(truncatingIfNeeded: t < 4 ? t &<< rice &+ Arithmetic.even(rice, &r, d) : ((1 &<< (t &- 3)) &+ 3 &- 1) &<< rice &+ (t &- 3 &+ rice > 16 ? 0 : Arithmetic.even(t &- 3 &+ rice, &r, d)))
                         if v > 3 &<< Int32(rice), rice < 4 { rice &+= 1 }
                     }
                     sum &+= v
@@ -698,13 +697,24 @@ struct HEVCBlocks: ~Copyable {
     }
     /// Takes pixels from where they were in other pictures.
     private mutating func bring(_ m: Moved, _ x: Int, _ y: Int, _ w: Int, _ h: Int) {
-        let isBoth = m.places[0] >= 0 && m.places[1] >= 0, isWeighed = !part.weights[0].isEmpty
+        let isBoth = m.places[0] >= 0 && m.places[1] >= 0, hasWeights = !part.weights[0].isEmpty
         for c in 0..<(film.colorKind > 0 ? 3 : 1) {
+            // Most weights change nothing.
+            let plain = Weight(factor: 1 &<< Int32(c == 0 ? part.brightShift : part.colorShift), offset: 0)
+            let isWeighed = hasWeights && (m.places[0] >= 0 && part.weights[0][Int(m.places[0])].all[c] != plain || m.places[1] >= 0 && part.weights[1][Int(m.places[1])].all[c] != plain)
+            let stride = c == 0 ? layout.stride : colorLayout, at = c == 0 ? layout.start &+ y &* stride &+ x : layout.colorStart &+ y / 2 &* stride &+ x / 2
+            if !isBoth, !isWeighed {
+                // Whole pixels are only copied.
+                let l = m.places[0] >= 0 ? 0 : 1, f = lists[l][Int(m.places[l])].frame, v = V(m.v[l * 2], m.v[l * 2 + 1])
+                if (v.x | v.y) & (c == 0 ? 3 : 7) == 0 {
+                    WideBlocks.copy(f.planes[c], Self.source(f.layout, c, v, x, y), &planes[c], at, stride, c == 0 ? w : w / 2, c == 0 ? h : h / 2)
+                    continue
+                }
+            }
             for l in 0..<2 where m.places[l] >= 0 {
                 let f = lists[l][Int(m.places[l])].frame, v = V(m.v[l * 2], m.v[l * 2 + 1])
                 if l == 0 || !isBoth { Self.bring(f, c, v, x, y, w, h, c == 0 ? film.bits : film.colorBits, &first) } else { Self.bring(f, c, v, x, y, w, h, c == 0 ? film.bits : film.colorBits, &second) }
             }
-            let stride = c == 0 ? layout.stride : colorLayout, at = c == 0 ? layout.start &+ y &* stride &+ x : layout.colorStart &+ y / 2 &* stride &+ x / 2
             let cw = c == 0 ? w : w / 2, ch = c == 0 ? h : h / 2, bits = c == 0 ? film.bits : film.colorBits
             if isWeighed {
                 let a = m.places[0] >= 0 ? part.weights[0][Int(m.places[0])].all[c] : part.weights[1][Int(m.places[1])].all[c], b = isBoth ? part.weights[1][Int(m.places[1])].all[c] : a
@@ -713,14 +723,13 @@ struct HEVCBlocks: ~Copyable {
         }
     }
     private static func bring(_ f: WideFrame, _ c: Int, _ v: V, _ x: Int, _ y: Int, _ w: Int, _ h: Int, _ bits: Int, _ out: inout Middle) {
-        let l = f.layout
-        if c == 0 {
-            // Farther outside than this, all pixels are the same.
-            let px = min(max(x + Int(v.x) >> 2, -72), l.width + 8), py = min(max(y + Int(v.y) >> 2, -72), l.height + 8)
-            WideBlocks.fetch(f.planes[0], l.start + py * l.stride + px, l.stride, Int(v.x) & 3, Int(v.y) & 3, w, h, bits, isColor: false, &out)
-        } else {
-            let px = min(max(x / 2 + Int(v.x) >> 3, -36), l.width / 2 + 4), py = min(max(y / 2 + Int(v.y) >> 3, -36), l.height / 2 + 4)
-            WideBlocks.fetch(f.planes[c], l.colorStart + py * l.colorStride + px, l.colorStride, Int(v.x) & 7, Int(v.y) & 7, w / 2, h / 2, bits, isColor: true, &out)
-        }
+        let l = f.layout, i = source(l, c, v, x, y)
+        if c == 0 { WideBlocks.fetch(f.planes[0], i, l.stride, Int(v.x) & 3, Int(v.y) & 3, w, h, bits, isColor: false, &out) }
+        else { WideBlocks.fetch(f.planes[c], i, l.colorStride, Int(v.x) & 7, Int(v.y) & 7, w / 2, h / 2, bits, isColor: true, &out) }
+    }
+    /// Where a block begins that moved. Farther outside of a picture than this, all pixels are the same.
+    private static func source(_ l: PictureLayout, _ c: Int, _ v: V, _ x: Int, _ y: Int) -> Int {
+        if c == 0 { return l.start &+ min(max(y &+ Int(v.y) &>> 2, -72), l.height &+ 8) &* l.stride &+ min(max(x &+ Int(v.x) &>> 2, -72), l.width &+ 8) }
+        return l.colorStart &+ min(max(y / 2 &+ Int(v.y) &>> 3, -36), l.height / 2 &+ 4) &* l.colorStride &+ min(max(x / 2 &+ Int(v.x) &>> 3, -36), l.width / 2 &+ 4)
     }
 }

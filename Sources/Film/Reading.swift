@@ -145,9 +145,17 @@ struct Arithmetic {
         p.value = p.value &- edge & (0 &- isAbove)
         return Int(truncatingIfNeeded: isAbove)
     }
+    /// Up to 16 of those. Each says whether half of what is left is reached, so together they are a quotient.
+    @inline(__always) static func even(_ n: Int, _ p: inout Place, _ d: borrowing RawSpan) -> Int {
+        if p.spare < 17 { fill(&p, d) }
+        p.spare &-= n
+        let part = p.range &<< UInt64(p.spare), v = p.value / part
+        p.value &-= v &* part
+        return Int(truncatingIfNeeded: v)
+    }
     mutating func bit(_ i: Int) -> Int { let data = data; var p = place; let v = bit(i, &p, data.span.bytes); place = p; return v }
     mutating func even() -> Int { Self.even(&place, data.span.bytes) }
-    @inline(__always) mutating func even(_ n: Int) -> Int { var v = 0; for _ in 0..<n { v = v &<< 1 | even() }; return v }
+    @inline(__always) mutating func even(_ n: Int) -> Int { var v = 0, n = n; while n > 16 { v = v &<< 16 | Self.even(16, &place, data.span.bytes); n &-= 16 }; return v &<< n | Self.even(n, &place, data.span.bytes) }
     /// Whether something ends here.
     mutating func isEnd() -> Bool {
         if place.spare < 8 { Self.fill(&place, data.span.bytes) }

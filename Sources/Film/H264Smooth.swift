@@ -26,12 +26,11 @@ extension Blocks {
     }
     /// Writes them again: columns become rows.
     @inline(__always) static func storeAcross(_ d: inout MutableRawSpan, _ at: Int, _ stride: Int, _ count: Int, _ s: inout Sides) {
-        // Pairs of 0 and 4, 2 and 6, then of those, then of all.
-        let (a0, a1) = mixed(s[0], s[4]), (b0, b1) = mixed(s[2], s[6]), (c0, c1) = mixed(s[1], s[5]), (d0, d1) = mixed(s[3], s[7])
-        let (e0, e1) = mixed(a0, b0), (e2, e3) = mixed(a1, b1), (f0, f1) = mixed(c0, d0), (f2, f3) = mixed(c1, d1)
-        let (g0, g1) = mixed(e0, f0), (g2, g3) = mixed(e1, f1), (g4, g5) = mixed(e2, f2), (g6, g7) = mixed(e3, f3)
-        let all: InlineArray<8, B> = [g0, g1, g2, g3, g4, g5, g6, g7]
-        for r in 0..<count { let v = all[(r &>> 1) & 7]; d.storeBytes(of: r & 1 == 0 ? v.lowHalf : v.highHalf, toByteOffset: at &- 4 &+ r &* stride, as: SIMD8<UInt8>.self) }
+        // The number of each of the 128 has seven bits, of which every other one takes the last to the front. Three times were done.
+        thrice(&s)
+        var t = s
+        for i in 0..<4 { t[i] = B(lowHalf: s[2 &* i].evenHalf, highHalf: s[2 &* i &+ 1].evenHalf); t[i &+ 4] = B(lowHalf: s[2 &* i].oddHalf, highHalf: s[2 &* i &+ 1].oddHalf) }
+        for r in 0..<count { let v = t[(r &>> 1) & 7]; d.storeBytes(of: r & 1 == 0 ? v.lowHalf : v.highHalf, toByteOffset: at &- 4 &+ r &* stride, as: SIMD8<UInt8>.self) }
     }
     @inline(__always) static func distance(_ a: W, _ b: W) -> W { W(lowHalf: a.lowHalf.distance(to: b.lowHalf), highHalf: a.highHalf.distance(to: b.highHalf)) }
     /// All bits where `a` is less than `b`.
@@ -108,9 +107,12 @@ extension Blocks {
         turn16(&s)
         for r in 0..<16 { d.storeBytes(of: s[r], toByteOffset: at &- 4 &+ r &* stride, as: B.self) }
         if !hasLast { return }
-        for k in 0..<4 { t[k] = last[k] }
-        let (a0, a1) = mixed(t[0], t[2]), (b0, b1) = mixed(t[1], t[3]), (c0, c1) = mixed(a0, b0), (c2, c3) = mixed(a1, b1)
-        let all: InlineArray<4, SIMD4<UInt32>> = [(joined(c0)), (joined(c1)), (joined(c2)), (joined(c3))]
+        // The same with 64, whose numbers have six bits.
+        for _ in 0..<4 {
+            let a = last
+            for i in 0..<2 { last[i] = B(lowHalf: a[2 &* i].evenHalf, highHalf: a[2 &* i &+ 1].evenHalf); last[i &+ 2] = B(lowHalf: a[2 &* i].oddHalf, highHalf: a[2 &* i &+ 1].oddHalf) }
+        }
+        let all: InlineArray<4, SIMD4<UInt32>> = [(joined(last[0])), (joined(last[1])), (joined(last[2])), (joined(last[3]))]
         for r in 0..<16 { d.storeBytes(of: all[(r &>> 2) & 3][r & 3], toByteOffset: at &+ 12 &+ r &* stride, as: UInt32.self) }
     }
     /// Four bytes at a time.
@@ -118,15 +120,8 @@ extension Blocks {
         typealias U = SIMD4<UInt32>
         return U(truncatingIfNeeded: b.evenHalf.evenHalf) | U(truncatingIfNeeded: b.oddHalf.evenHalf) &<< 8 | U(truncatingIfNeeded: b.evenHalf.oddHalf) &<< 16 | U(truncatingIfNeeded: b.oddHalf.oddHalf) &<< 24
     }
-    /// One of each, by turns.
-    @inline(__always) static func mixed(_ x: B, _ y: B) -> (B, B) {
-        let a = x.lowHalf, b = y.lowHalf, c = x.highHalf, e = y.highHalf
-        return (B(a[0], b[0], a[1], b[1], a[2], b[2], a[3], b[3], a[4], b[4], a[5], b[5], a[6], b[6], a[7], b[7]),
-                B(c[0], e[0], c[1], e[1], c[2], e[2], c[3], e[3], c[4], e[4], c[5], e[5], c[6], e[6], c[7], e[7]))
-    }
     /// Smooths an edge of a block.
-    static func smooth(_ p: inout [UInt8], _ at: Int, _ stride: Int, isDown: Bool, _ e: Edge4, _ isColor: Bool) {
-        let count = isColor ? 8 : 16
+    static func smooth(_ p: inout [UInt8], _ at: Int, _ stride: Int, isDown: Bool, _ e: Edge4, _ isColor: Bool, _ count: Int) {
         var m = p.mutableSpan
         var d = m.mutableBytes, s = Sides(repeating: .zero)
         if isDown {
@@ -145,7 +140,7 @@ extension Blocks {
 extension H264Blocks {
     /// How soft the edges of a block are, for its small blocks from the first on, a bit for each: against what is at the left, and above.
     /// Those with numbers at a side are the softer ones, then those that come from different places.
-    private struct Edges { var left: UInt16 = 0, top: UInt16 = 0 }
+    struct Edges { var left: UInt16 = 0, top: UInt16 = 0 }
 
     /// Smooths all edges of a row of blocks.
     mutating func smooth(_ y: Int) { for x in 0..<wide { smooth(x, y) } }
@@ -155,29 +150,31 @@ extension H264Blocks {
         let how = smoothing[Int(parts[at])]
         if how.kind == 1 { return }
         let p = layout.start &+ y &* 16 &* layout.stride &+ x &* 16, c = layout.colorStart &+ y &* 8 &* layout.colorStride &+ x &* 8
-        let scale = Int(scales[at]), isIntra = kinds[at].isIntra, n = numbered[at], step = flags[at] & 8 != 0 ? 2 : 1
+        let scale = Int(scales[at]), isIntra = kinds[at].isIntra, n = numbered[at], shift = isCut ? 1 : 0, half = wide &* 2, q = y &* 2 &* half &+ x &* 2, v = y &* 8 &* half &+ x &* 4, step = flags[at] & 8 != 0 ? 2 : 1
         var two = Edges(), one = Edges()
         if !isIntra {
             two.left = n | n &<< 1 & 0xEEEE | (x > 0 ? numbered[at &- 1] &>> 3 & 0x1111 : 0)
             two.top = n | n &<< 4 | (y > 0 ? numbered[at &- wide] &>> 12 : 0)
             if flags[at] & 16 != 0, x == 0 || flags[at &- 1] & 16 != 0, y == 0 || flags[at &- wide] & 16 != 0 {
-                if x > 0, isApart(x, y, x &- 1, y) { one.left = 0x1111 }
-                if y > 0, isApart(x, y, x, y &- 1) { one.top = 0xF }
+                if x > 0, isApart(q, q &- 2, v, v &- 4, shift) { one.left = 0x1111 }
+                if y > 0, isApart(q, q &- 2 &* half, v, v &- 8 &* half, shift) { one.top = 0xF }
                 // Nothing to be seen is what most blocks have.
                 if n == 0, two.left & 0x1111 | two.top & 0xF | one.left | one.top == 0, x == 0 || !kinds[at &- 1].isIntra, y == 0 || !kinds[at &- wide].isIntra { return }
-            } else { one = different(x, y) }
+            } else { one = different(x, y, hasLeft: x > 0, hasTop: y > 0, shift) }
         }
         for isDown in [true, false] {
             let other = isDown ? at &- 1 : at &- wide, along = isDown ? 4 : 4 &* layout.stride, colorAlong = isDown ? 4 : 4 &* layout.colorStride
             var all = InlineArray<4, Blocks.Edge4>(repeating: Blocks.Edge4()), count = 0
             for e in stride(from: 0, to: 4, by: step) {
-                var near = scale, isStrong = false
+                var near = scale, isStrong = false, isMiddle = false
                 if e == 0 {
                     guard isDown ? x > 0 : y > 0, parts[other] >= 0, how.kind != 2 || parts[other] == parts[at] else { continue }
                     near = Int(scales[other]); isStrong = isIntra || kinds[other].isIntra
+                    // Between lines of a half, that are farther away from each other, edges are never as strong.
+                    if isStrong, isCut, !isDown { isStrong = false; isMiddle = true }
                 }
                 var b = 0, a = 0
-                if !isIntra, !isStrong {
+                if !isIntra, !isStrong, !isMiddle {
                     @inline(__always) func bits(_ m: Edges) -> Int {
                         if !isDown { return Int(m.top &>> UInt16(4 &* e)) & 15 }
                         let v = Int(m.left &>> UInt16(e)) & 0x1111
@@ -186,44 +183,48 @@ extension H264Blocks {
                     b = bits(two); a = bits(one)
                     if a | b == 0 { continue }
                 }
-                all[e] = Self.edge((scale &+ near &+ 1) &>> 1, how.alpha, how.beta, b, a, isStrong, false)
+                all[e] = Self.edge((scale &+ near &+ 1) &>> 1, how.alpha, how.beta, b, a, isStrong, 4)
                 if all[e].isOn { count &+= 1 }
                 if e & 1 == 0, film.colorKind > 0 {
                     for k in 0..<2 {
                         let l = Int(H264Tables.colorScale[min(max(scale &+ how.colors[k], 0), 51)]), m = Int(H264Tables.colorScale[min(max(near &+ how.colors[k], 0), 51)])
-                        let g = Self.edge((l &+ m &+ 1) &>> 1, how.alpha, how.beta, b, a, isStrong, true)
+                        let g = Self.edge((l &+ m &+ 1) &>> 1, how.alpha, how.beta, b, a, isStrong, 2)
                         if !g.isOn { continue }
-                        if k == 0 { Blocks.smooth(&planes.u, c &+ e / 2 &* colorAlong, layout.colorStride, isDown: isDown, g, true) } else { Blocks.smooth(&planes.v, c &+ e / 2 &* colorAlong, layout.colorStride, isDown: isDown, g, true) }
+                        if k == 0 { Blocks.smooth(&planes.u, c &+ e / 2 &* colorAlong, layout.colorStride, isDown: isDown, g, true, 8) } else { Blocks.smooth(&planes.v, c &+ e / 2 &* colorAlong, layout.colorStride, isDown: isDown, g, true, 8) }
                     }
                 }
             }
             if isDown, count > 1 { Blocks.smoothDown(&planes.y, p, layout.stride, &all) }
-            else if count > 0 { for e in 0..<4 where all[e].isOn { Blocks.smooth(&planes.y, p &+ e &* along, layout.stride, isDown: isDown, all[e], false) } }
+            else if count > 0 { for e in 0..<4 where all[e].isOn { Blocks.smooth(&planes.y, p &+ e &* along, layout.stride, isDown: isDown, all[e], false, 16) } }
         }
     }
     /// - Parameters:
     ///   - two: Which of four parts have numbers at a side, and with `one`, which come from different places. Without any it is an edge
     ///     between pixels that were guessed from others around them.
-    @inline(__always) private static func edge(_ scale: Int, _ a: Int, _ b: Int, _ two: Int, _ one: Int, _ isStrong: Bool, _ isColor: Bool) -> Blocks.Edge4 {
+    ///   - size: How many pixels such a part has.
+    @inline(__always) static func edge(_ scale: Int, _ a: Int, _ b: Int, _ two: Int, _ one: Int, _ isStrong: Bool, _ size: Int) -> Blocks.Edge4 {
         typealias W = Blocks.W
         let i = min(max(scale &+ a, 0), 51), alpha = Int(H264Tables.alpha[i]), beta = Int(H264Tables.beta[min(max(scale &+ b, 0), 51)])
         if alpha == 0 || beta == 0 { return Blocks.Edge4() }
         @inline(__always) func limit(_ k: Int) -> W { W(repeating: Int16(H264Tables.limits[i &* 4 &+ k])) }
         var limits = W(repeating: 0)
         if two | one == 0 { if !isStrong { limits = limit(3) } } else {
-            let place = isColor ? W(1, 1, 2, 2, 4, 4, 8, 8, 0, 0, 0, 0, 0, 0, 0, 0) : W(1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 8, 8, 8, 8)
+            let place = size == 4 ? W(1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 8, 8, 8, 8) : size == 2 ? W(1, 1, 2, 2, 4, 4, 8, 8, 0, 0, 0, 0, 0, 0, 0, 0) : W(1, 2, 4, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
             let isTwo = Blocks.less(.zero, W(repeating: Int16(two)) & place), isOne = Blocks.less(.zero, W(repeating: Int16(one)) & place)
             limits = Blocks.pick(isTwo, limit(2), Blocks.pick(isOne, limit(1), W(repeating: -1)))
         }
         return Blocks.Edge4(isOn: true, alpha: alpha, beta: beta, limits: limits, isStrong: isStrong)
     }
 
-    /// Whether two blocks, each of one piece, come from different places.
-    @inline(__always) private mutating func isApart(_ x: Int, _ y: Int, _ x1: Int, _ y1: Int) -> Bool {
-        let half = wide &* 2, all = wide &* high &* 4, p = y &* 2 &* half &+ x &* 2, q = y1 &* 2 &* half &+ x1 &* 2, v = y &* 8 &* half &+ x &* 4, w = y1 &* 8 &* half &+ x1 &* 4
+    /// Whether two pieces come from different places.
+    /// - Parameters:
+    ///   - p: The numbers of their quarters, and `v` and `w` those of their small blocks.
+    ///   - shift: 1 if they have every other line, of which half as many are as far.
+    @inline(__always) mutating func isApart(_ p: Int, _ q: Int, _ v: Int, _ w: Int, _ shift: Int) -> Bool {
+        let all = wide &* high &* 4
         let a0 = motion.pictures[p], a1 = motion.pictures[p &+ all], b0 = motion.pictures[q], b1 = motion.pictures[q &+ all]
         @inline(__always) func far(_ i: Int, _ j: Int) -> Bool {
-            let a = motion.vectors[i], b = motion.vectors[j], d = Int(a.x) &- Int(b.x), e = Int(a.y) &- Int(b.y)
+            let a = motion.vectors[i], b = motion.vectors[j], d = Int(a.x) &- Int(b.x), e = (Int(a.y) &- Int(b.y)) &<< shift
             return UInt(bitPattern: d &+ 3) > 6 || UInt(bitPattern: e &+ 3) > 6
         }
         let u = all &* 4, isStraight = a0 == b0 && a1 == b1, isCrossed = a0 == b1 && a1 == b0
@@ -231,7 +232,7 @@ extension H264Blocks {
         return !(isCrossed && !(far(v, w &+ u) || far(v &+ u, w)))
     }
     /// Which small blocks of a block come from another picture than those at the left and above, or from farther than a pixel away.
-    private mutating func different(_ x: Int, _ y: Int) -> Edges {
+    mutating func different(_ x: Int, _ y: Int, hasLeft: Bool, hasTop: Bool, _ shift: Int) -> Edges {
         let half = wide &* 2, all = wide &* high &* 4, q = y &* 2 &* half &+ x &* 2, pictures = motion.pictures.span, vectors = motion.vectors.span.bytes
         var isOther = Edges(), isStraight = Edges(), isCrossed = Edges(), isEither = Edges()
         for k in 0..<4 {
@@ -239,32 +240,32 @@ extension H264Blocks {
             let i = k & 1, j = k &>> 1, a = q &+ j &* half &+ i, a0 = pictures[a], a1 = pictures[a &+ all]
             let row = UInt16(0x11) &<< UInt16(8 &* j &+ 2 &* i), column = UInt16(3) &<< UInt16(8 &* j &+ 2 &* i)
             if a0 == a1 { isEither.left |= row &<< 1; isEither.top |= column &<< 4 } else { isStraight.left |= row &<< 1; isStraight.top |= column &<< 4 }
-            if i > 0 || x > 0 {
+            if i > 0 || hasLeft {
                 let b0 = pictures[a &- 1], b1 = pictures[a &- 1 &+ all]
                 if a0 == b0, a1 == b1 { if a0 == a1 { isEither.left |= row } else { isStraight.left |= row } } else if a0 == b1, a1 == b0 { isCrossed.left |= row } else { isOther.left |= row }
             }
-            if j > 0 || y > 0 {
+            if j > 0 || hasTop {
                 let b0 = pictures[a &- half], b1 = pictures[a &- half &+ all]
                 if a0 == b0, a1 == b1 { if a0 == a1 { isEither.top |= column } else { isStraight.top |= column } } else if a0 == b1, a1 == b0 { isCrossed.top |= column } else { isOther.top |= column }
             }
         }
         let first = y &* 8 &* half &+ x &* 4
-        let same = Self.far(vectors, first, half &* 2, y > 0, 0), second = Self.far(vectors, first, half &* 2, y > 0, all &* 4)
+        let same = Self.far(vectors, first, half &* 2, hasTop, 0, shift), second = Self.far(vectors, first, half &* 2, hasTop, all &* 4, shift)
         var e = Edges(left: isOther.left | isStraight.left & (same.left | second.left), top: isOther.top | isStraight.top & (same.top | second.top))
         if isCrossed.left | isCrossed.top | isEither.left | isEither.top != 0 {
-            let u = Self.far(vectors, first, half &* 2, y > 0, 0, against: all &* 4), v = Self.far(vectors, first, half &* 2, y > 0, all &* 4, against: 0), l = u.left | v.left, t = u.top | v.top
+            let u = Self.far(vectors, first, half &* 2, hasTop, 0, shift, against: all &* 4), v = Self.far(vectors, first, half &* 2, hasTop, all &* 4, shift, against: 0), l = u.left | v.left, t = u.top | v.top
             e.left |= isCrossed.left & l | isEither.left & l & (same.left | second.left)
             e.top |= isCrossed.top & t | isEither.top & t & (same.top | second.top)
         }
         return e
     }
     /// Which small blocks have moved more than a pixel away from their neighbours, in the list that begins at `list`.
-    @inline(__always) private static func far(_ d: borrowing RawSpan, _ first: Int, _ row: Int, _ hasTop: Bool, _ list: Int, against other: Int? = nil) -> Edges {
+    @inline(__always) private static func far(_ d: borrowing RawSpan, _ first: Int, _ row: Int, _ hasTop: Bool, _ list: Int, _ shift: Int, against other: Int? = nil) -> Edges {
         typealias V = SIMD8<Int16>
         let b = other ?? list
         @inline(__always) func load(_ i: Int) -> V { d.load(fromByteOffset: i &* 4, as: V.self) }
         @inline(__always) func mask(_ a: V, _ b: V) -> UInt16 {
-            let d = a &- b, s = d &>> 15, m = (d ^ s) &- s, n = m.evenHalf | m.oddHalf
+            let d = a &- b, s = d &>> 15, m = (d ^ s) &- s, n = m.evenHalf | m.oddHalf &<< Int16(truncatingIfNeeded: shift)
             let k = SIMD4<Int16>(1, 2, 4, 8) & ((SIMD4(repeating: 3) &- n) &>> 15)
             return UInt16(truncatingIfNeeded: k.wrappedSum())
         }

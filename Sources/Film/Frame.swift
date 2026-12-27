@@ -29,15 +29,19 @@ final class Frame: Sendable {
     let order: Int
     /// What was read of it, in a single band, where that is done before anything is drawn. Others need that much earlier than the pixels.
     let reading: Frame?
+    /// Its two halves, each with every other line, where films have those. Pictures can be made from one of them.
+    let halves: [Frame]
+    /// Whether it is, or its halves are, a picture of one half that was coded on its own.
+    let isHalf: Bool
     private let places: [Place], bell: Bell
 
-    init(_ layout: PictureLayout, number: Int32, order: Int, isRead: Bool = false) {
-        self.layout = layout; self.number = number; self.order = order
+    init(_ layout: PictureLayout, number: Int32, order: Int, isRead: Bool = false, halves: [Frame] = [], isHalf: Bool = false) {
+        self.layout = layout; self.number = number; self.order = order; self.halves = halves; self.isHalf = isHalf
         reading = isRead ? Frame(PictureLayout(width: 2, height: 2, isWhole: true), number: number, order: order) : nil
         places = (0..<layout.count).map { _ in Place() }; bell = Bell()
     }
     /// One that looks like another.
-    init(_ other: Frame, number: Int32, order: Int) { layout = other.layout; self.number = number; self.order = order; reading = other.reading; places = other.places; bell = other.bell }
+    init(_ other: Frame, number: Int32, order: Int, halves: [Frame] = []) { self.halves = halves; isHalf = other.isHalf; layout = other.layout; self.number = number; self.order = order; reading = other.reading; places = other.places; bell = other.bell }
 
     /// How many bands are done, from the first on.
     var count: Int { bell.count.load(ordering: .acquiring) }
@@ -58,6 +62,7 @@ final class Frame: Sendable {
     /// Tells whoever waits that there is more.
     func ring() async {
         if let reading { await reading.ring() }
+        for h in halves { await h.ring() }
         if bell.isWaitedFor.load(ordering: .sequentiallyConsistent) { await bell.ring() }
     }
 }

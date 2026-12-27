@@ -117,7 +117,7 @@ struct H264Writer: ~Copyable {
         var bits = FilmBits(unit.data)
         guard let part = try? H264Part(&bits, unit.head, [heads.filmRead], [heads.lookRead]) else { preconditionFailure("What is written can be read") }
         blocks.begin(frame, isReference: true)
-        blocks.begin(H264Slice(unit: unit, position: bits.position, part: part, look: heads.lookRead, lists: [before.map { [Reference(frame: $0, isLong: false)] } ?? [], []]), order: 0)
+        blocks.begin(H264Slice(unit: unit, position: bits.position, part: part, look: heads.lookRead, lists: [before.map { [Reference(frame: $0, isLong: false)] } ?? [], []]), orders: .zero)
         out = ArithmeticWriter(blocks.reader)
     }
     /// Errors are seen first where little happens. Such places get finer steps, and busy ones coarser ones.

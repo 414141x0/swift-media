@@ -139,6 +139,8 @@ struct Motion: Sendable {
     /// For each four by four pixels, in quarters of a pixel, and for each eight by eight which one of a list it was, or -1 for none, and the
     /// number of that picture. Those of the second list come after all of the first.
     var vectors: [SIMD2<Int16>] = [], places: [Int8] = [], pictures: [Int32] = []
+    /// Which blocks have every other line, if there are such.
+    var cuts: [UInt8] = []
     init() {}
     init(blocks n: Int) { vectors = [SIMD2<Int16>](repeating: .zero, count: 2 * n); places = [Int8](repeating: -1, count: n / 2); pictures = [Int32](repeating: -1, count: n / 2) }
     /// What some rows of blocks had.

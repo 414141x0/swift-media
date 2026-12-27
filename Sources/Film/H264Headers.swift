@@ -8,6 +8,8 @@ struct H264Film: Equatable {
     var profile = 0, number = 0, colorKind = 1, frameBits = 4, orderKind = 0, orderBits = 4
     var isOrderPlain = false, plainOffset = 0, lowerOffset = 0, offsets: [Int] = []
     var references = 0, canSkip = false, wide = 0, high = 0, isDirectCoarse = false
+    /// Whether pictures can have been taken as two halves, each with every other line, and whether each pair of blocks can say which it is.
+    var isMixed = false, isAdaptive = false
     var crop = (left: 0, right: 0, top: 0, bottom: 0)
     /// How many pictures can come later than those that are shown after them.
     var delay: Int?
@@ -15,7 +17,11 @@ struct H264Film: Equatable {
     /// What each frequency is multiplied with, in 6 lists of 16 and 2 of 64.
     var matrices: H264Matrices?
     var layout: PictureLayout { PictureLayout(width: wide * 16, height: high * 16) }
-    static func == (a: Self, b: Self) -> Bool { a.wide == b.wide && a.high == b.high && a.references == b.references && a.crop == b.crop && a.colorKind == b.colorKind }
+    /// That of every other line.
+    var halfLayout: PictureLayout { PictureLayout(width: wide * 16, height: high * 8) }
+    /// The same for a half that is made on its own.
+    var half: H264Film { var f = self; f.high /= 2; return f }
+    static func == (a: Self, b: Self) -> Bool { a.wide == b.wide && a.high == b.high && a.isMixed == b.isMixed && a.isAdaptive == b.isAdaptive && a.references == b.references && a.crop == b.crop && a.colorKind == b.colorKind }
 
     init(_ d: [UInt8]) throws(MediaError) {
         var b = FilmBits(d)
@@ -35,11 +41,11 @@ struct H264Film: Equatable {
             for _ in 0..<n { offsets.append(b.signedNumber()) }
         }
         references = b.number(); canSkip = b.flag(); wide = b.number() + 1; high = b.number() + 1
-        // Films whose lines were shown in two halves are left out.
-        guard b.flag() else { throw .unsupported }
+        isMixed = !b.flag()
+        if isMixed { high *= 2; isAdaptive = b.flag() }
         isDirectCoarse = b.flag()
-        if b.flag() { crop = (b.number(), b.number(), b.number(), b.number()) }
-        guard !b.isShort, frameBits < 17, orderBits < 17, orderKind < 3, references < 17, 1...1024 ~= wide, 1...1024 ~= high, 2 * (crop.left + crop.right) < wide * 16, 2 * (crop.top + crop.bottom) < high * 16 else { throw .damaged }
+        if b.flag() { crop = (b.number(), b.number(), b.number(), b.number()); if isMixed { crop.top *= 2; crop.bottom *= 2 } }
+        guard !b.isShort, frameBits < 17, orderBits < 17, orderKind < 3, references < 17, 1...1024 ~= wide, 1...1024 ~= high, 2 * (crop.left + crop.right) < wide * 16, 2 * (crop.top + crop.bottom) < high * 16, isDirectCoarse || !isMixed else { throw .damaged }
         if b.flag() { readUse(&b) }
         if delay == nil {
             // Films that must not wait say so with their profile. Otherwise as many as there is room for.
@@ -76,6 +82,12 @@ struct H264Film: Equatable {
 struct H264Matrices {
     var four: [[UInt8]] = [], eight: [[UInt8]] = []
 
+    /// The same for blocks that have every other line.
+    static let cut4: [UInt8] = [0, 4, 1, 8, 12, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15]
+    static let cut8: [UInt8] = [
+        0, 8, 16, 1, 9, 24, 32, 17, 2, 25, 40, 48, 56, 33, 10, 3, 18, 41, 49, 57, 26, 11, 4, 19, 34, 42, 50, 58, 27, 12, 5, 20,
+        35, 43, 51, 59, 28, 13, 6, 21, 36, 44, 52, 60, 29, 14, 22, 37, 45, 53, 61, 30, 7, 15, 38, 46, 54, 62, 23, 31, 39, 47, 55, 63
+    ]
     static let zigzag4: [UInt8] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15]
     static let zigzag8: [UInt8] = {
         var all: [UInt8] = []
@@ -136,11 +148,17 @@ enum PartKind: Int { case one, two, whole }
 /// How a prediction is made lighter or darker.
 struct Weight: Equatable { var factor: Int32 = 1, offset: Int32 = 0 }
 /// For one picture of a list: brightness and both colours.
-struct Weights { var all = InlineArray<3, Weight>(repeating: Weight()) }
+struct Weights {
+    var all = InlineArray<3, Weight>(repeating: Weight())
+    /// Whether nothing changes.
+    @inline(__always) func isPlain(_ c: Int, _ shift: Int) -> Bool { all[c].offset == 0 && all[c].factor == 1 << Int32(truncatingIfNeeded: shift) }
+}
 
 /// What a part of a picture says before its blocks.
 struct H264Part {
     var first = 0, kind = PartKind.whole, look = 0, frameNumber = 0, isKey = false, keyNumber = 0, isReference = false
+    /// Whether it is of one half of a picture only, and whether that is the one that begins with the second line.
+    var isHalf = false, isLower = false
     var orderLow = 0, orderDelta = SIMD2(0, 0), repeated = 0
     var isDirectSpatial = false, counts = SIMD2(0, 0)
     /// How the lists of pictures are changed: what kind of change, and by how much.
@@ -157,9 +175,10 @@ struct H264Part {
         look = b.number()
         guard look < 256, let l = looks[look], let f = films[l.film] else { throw .damaged }
         frameNumber = b.take(f.frameBits)
+        if f.isMixed { isHalf = b.flag(); if isHalf { isLower = b.flag() } }
         if isKey { keyNumber = b.number() }
-        if f.orderKind == 0 { orderLow = b.take(f.orderBits); if l.hasLowerOrder { orderDelta[0] = b.signedNumber() } }
-        if f.orderKind == 1, !f.isOrderPlain { orderDelta[0] = b.signedNumber(); if l.hasLowerOrder { orderDelta[1] = b.signedNumber() } }
+        if f.orderKind == 0 { orderLow = b.take(f.orderBits); if l.hasLowerOrder, !isHalf { orderDelta[0] = b.signedNumber() } }
+        if f.orderKind == 1, !f.isOrderPlain { orderDelta[0] = b.signedNumber(); if l.hasLowerOrder, !isHalf { orderDelta[1] = b.signedNumber() } }
         if l.canRepeat { repeated = b.number() }
         if kind == .two { isDirectSpatial = b.flag() }
         if kind != .whole {

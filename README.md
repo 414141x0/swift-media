@@ -56,7 +56,7 @@ await samples.m4a(.aac(bitsPerSecond: 128_000))
 
 ## How right it is
 
-- H.264: all 99 of the standard's test films that are progressive, with eight bits and colours for every 2 by 2 pixels, come out bit for bit as from FFmpeg.
+- H.264: all 171 of the standard's test films with eight bits and colours for every 2 by 2 pixels that we tried come out bit for bit as from FFmpeg. 72 of them are interlaced, with fields, with pairs of blocks that choose, and with both. Films with the blocks of a picture in any order, or with what only the Extended profile has, are refused.
 - H.265: so do all 142 test films of the first edition, with 8 and 10 bits. FFmpeg doesn't read one of them; there every picture has the checksum that its film gives for it.
 - VP8 and VP9: all test vectors of both formats that we tried come out bit for bit, with 8, 10 and 12 bits, and with pictures that change their size in the middle of a film.
 - AV1: the same for all of its test vectors that we tried, with 8, 10 and 12 bits, film grain, and pictures that change their size. AVIF pictures with transparency, grids and turns have the size, the transparency and, but for how colours are blended between pixels, the colours that ImageIO gives them.
@@ -72,6 +72,7 @@ On an M4 Pro with 12 cores:
 |---|---|---|
 | 1920 by 1080, H.264, 10 Mbit/s | 129 pictures a second on one core, 969 on all | FFmpeg, in assembly: 233 and 1478 |
 | The same with 44 Mbit/s | 50 and 403 | 74 and 588 |
+| 1920 by 1080, interlaced H.264, 9 Mbit/s | 175 and 840 | 550 and 1670 |
 | 1920 by 1080, H.265, 2 Mbit/s | 167 and 846 | 399 and 1734 |
 | 1920 by 1080, VP9, 6 Mbit/s | 159 and 725 | 330 and 1316 |
 | 1920 by 1080, VP8, 9 Mbit/s | 217 and 1451 | 320 and 2174 |
@@ -97,7 +98,7 @@ That is one clip and a few pieces of music. With much detail x264 veryfast needs
 
 ## What is missing
 
-Interlaced H.264, more than 8 bits in H.264 or 10 in H.265, colours for every pixel or every other one, VP9 with colours for every pixel or every other one, AV1 and AVIF with colours for every pixel or every other one, the upper half of HE-AAC, pictures between two others in films that are written, and writing anything but H.264, AAC, FLAC and WAV.
+More than 8 bits in H.264 or 10 in H.265, colours for every pixel or every other one, VP9 with colours for every pixel or every other one, AV1 and AVIF with colours for every pixel or every other one, the upper half of HE-AAC, pictures between two others in films that are written, and writing anything but H.264, AAC, FLAC and WAV.
 
 ## Patents
 

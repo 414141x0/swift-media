@@ -99,7 +99,7 @@ enum Blocks {
     // MARK: - From around a block
 
     /// A guess for 16 by 16 pixels of brightness, or 8 by 8 of colour: down, across, their mean, or a slope.
-    static func whole(_ p: inout [UInt8], _ at: Int, _ stride: Int, _ n: Int, _ kind: Int, _ hasLeft: Bool, _ hasTop: Bool) {
+    static func whole(_ p: inout [UInt8], _ at: Int, _ stride: Int, _ n: Int, _ kind: Int, _ hasLeft: Bool, _ hasTop: Bool, below: Bool? = nil) {
         var m = p.mutableSpan
         switch kind {
         case 0: for r in 0..<n { for i in 0..<n { m[at &+ r &* stride &+ i] = m[at &- stride &+ i] } }
@@ -115,6 +115,7 @@ enum Blocks {
             }
             // Each quarter of colour has its own.
             for y in 0..<2 {
+                let hasLeft = y == 0 ? hasLeft : below ?? hasLeft
                 for x in 0..<2 {
                     var top = 0, left = 0
                     if hasTop { for i in 0..<4 { top += Int(m[at - stride + x * 4 + i]) } }

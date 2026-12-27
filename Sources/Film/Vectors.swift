@@ -7,6 +7,8 @@ extension SIMD8<Int16> {
     @inline(__always) init(low v: SIMD8<Int32>) { self = SIMD8<Int16>(Int16(truncatingIfNeeded: v[0]), Int16(truncatingIfNeeded: v[1]), Int16(truncatingIfNeeded: v[2]), Int16(truncatingIfNeeded: v[3]), Int16(truncatingIfNeeded: v[4]), Int16(truncatingIfNeeded: v[5]), Int16(truncatingIfNeeded: v[6]), Int16(truncatingIfNeeded: v[7])) }
 }
 extension SIMD8<Int32> {
+    /// Not less than 0 and not more than another number.
+    @inline(__always) func limited(_ high: Int32) -> SIMD8<Int32> { let a = self & ~(self &>> 31), m = (high &- a) &>> 31; return a & ~m | high & m }
     @inline(__always) init(_ v: SIMD8<Int16>) { self = SIMD8<Int32>(Int32(v[0]), Int32(v[1]), Int32(v[2]), Int32(v[3]), Int32(v[4]), Int32(v[5]), Int32(v[6]), Int32(v[7])) }
 }
 extension SIMD8<UInt8> {
@@ -14,6 +16,11 @@ extension SIMD8<UInt8> {
     @inline(__always) init(low v: SIMD8<Int16>) { self = SIMD8<UInt8>(UInt8(truncatingIfNeeded: v[0]), UInt8(truncatingIfNeeded: v[1]), UInt8(truncatingIfNeeded: v[2]), UInt8(truncatingIfNeeded: v[3]), UInt8(truncatingIfNeeded: v[4]), UInt8(truncatingIfNeeded: v[5]), UInt8(truncatingIfNeeded: v[6]), UInt8(truncatingIfNeeded: v[7])) }
 }
 extension SIMD8<Int16> {
+    /// Not less and not more than some numbers.
+    @inline(__always) func limited(_ low: Int16, _ high: Int16) -> SIMD8<Int16> {
+        let v = self &- low, a = v & ~(v &>> 15), m = (high &- low &- a) &>> 15
+        return (a & ~m | (high &- low) & m) &+ low
+    }
     /// Not less than 0 and not more than 255. The signs make the masks, which is faster than comparing.
     @inline(__always) var limited: SIMD8<Int16> { let low = self & ~(self &>> 15); return (low | (255 &- low) &>> 15) & 255 }
     /// Not less than -128 and not more than 127.

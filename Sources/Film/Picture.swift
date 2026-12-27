@@ -38,27 +38,38 @@ struct PictureLayout: Sendable, Equatable {
     /// Where in a band the first number of row 0 would be: 0 for brightness, 1 and 2 for the colours, which come after it.
     @inline(__always) func start(_ plane: Int, _ band: Int) -> Int {
         if plane == 0 { return start &- band &* high &* stride }
-        return rows(band) &* stride &+ (plane &- 1) &* (rows(band) / 2) &* colorStride &+ colorStart &- band &* high / 2 &* colorStride
+        return rows(band) &* stride &+ (plane &- 1) &* ((rows(band) &+ 1) / 2) &* colorStride &+ colorStart &- band &* high / 2 &* colorStride
     }
     @inline(__always) private func rows(_ band: Int) -> Int { band == count &- 1 ? height &- band &* high &+ 2 &* room : high &+ room }
 
     /// Puts what belongs to a band behind `out`, and first what is around the picture there.
-    func add<T: FixedWidthInteger & BitwiseCopyable>(_ k: Int, _ p: inout [T], isColor: Bool, to out: inout [T]) {
-        let half = isColor ? 1 : 0, w = width >> half, s = stride >> half, b = border >> half, r = room >> half, first = (k * high) >> half, end = min((k + 1) * high, height) >> half
+    /// - Parameter from: Where the plane begins, if there is more than one.
+    func add<T: FixedWidthInteger & BitwiseCopyable>(_ k: Int, _ p: inout [T], from: Int = 0, isColor: Bool, to out: inout [T]) {
+        let half = isColor ? 1 : 0, w = (width + half) >> half, s = stride >> half, b = border >> half, r = room >> half, first = (k * high) >> half, end = (min((k + 1) * high, height) + half) >> half
         do {
             var m = p.mutableSpan
             for y in first..<end {
-                let at = (r &+ y) &* s, left = m[at &+ b], right = m[at &+ b &+ w &- 1]
+                let at = from &+ (r &+ y) &* s, left = m[at &+ b], right = m[at &+ b &+ w &- 1]
                 for i in at..<at &+ b { m[i] = left }
                 for i in at &+ b &+ w..<at &+ s { m[i] = right }
             }
-            if k == 0 { for y in 0..<r { for i in 0..<s { m[y &* s &+ i] = m[r &* s &+ i] } } }
-            if k == count - 1 { for y in r + end..<r + end + r { for i in 0..<s { m[y &* s &+ i] = m[(r &+ end &- 1) &* s &+ i] } } }
+            if k == 0 { for y in 0..<r { for i in 0..<s { m[from &+ y &* s &+ i] = m[from &+ r &* s &+ i] } } }
+            if k == count - 1 { for y in r + end..<r + end + r { for i in 0..<s { m[from &+ y &* s &+ i] = m[from &+ (r &+ end &- 1) &* s &+ i] } } }
         }
-        out += p[first * s..<((k == count - 1 ? end + r : end) + r) * s]
+        out += p[from + first * s..<from + ((k == count - 1 ? end + r : end) + r) * s]
     }
     /// How many numbers a band has.
-    func size(_ band: Int) -> Int { rows(band) * stride + rows(band) / 2 * 2 * colorStride }
+    func size(_ band: Int) -> Int { rows(band) * stride + (rows(band) + 1) / 2 * 2 * colorStride }
+}
+
+/// Where a block of 8 by 8 pixels came from.
+struct Travel: Sendable {
+    /// How far it was away there, across and down, for the first picture and then the second.
+    var motion = SIMD4<Int16>.zero
+    /// Which pictures those were. 0 is none.
+    var from = SIMD2<UInt8>.zero
+    /// How often blocks near it say that this happened, and where the motion of its parts is, if it is cut.
+    var kind: UInt8 = 0, parts: Int32 = -1
 }
 
 /// The numbers of one picture.

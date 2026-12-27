@@ -12,7 +12,11 @@ final class Band: Sendable {
     let motion: Motion, settled: [Settled]
     /// The segments of its units, where a film keeps those.
     let marks: [UInt8]
-    init(bytes: [UInt8] = [], wide: [UInt16] = [], motion: Motion = Motion(), settled: [Settled] = [], marks: [UInt8] = []) { self.bytes = bytes; self.wide = wide; self.motion = motion; self.settled = settled; self.marks = marks }
+    /// How its blocks moved, and how likely everything was in the end, where a picture is read before it is made.
+    let moves: [Travel], odds: [UInt8]
+    init(bytes: [UInt8] = [], wide: [UInt16] = [], motion: Motion = Motion(), settled: [Settled] = [], marks: [UInt8] = [], moves: [Travel] = [], odds: [UInt8] = []) {
+        self.bytes = bytes; self.wide = wide; self.motion = motion; self.settled = settled; self.marks = marks; self.moves = moves; self.odds = odds
+    }
 }
 
 /// A picture that others can be made from. It is there from the start, and its bands come one after the other, so several can be made at once.
@@ -23,14 +27,17 @@ final class Frame: Sendable {
     let number: Int32
     /// Where it is in the order in which pictures are shown.
     let order: Int
+    /// What was read of it, in a single band, where that is done before anything is drawn. Others need that much earlier than the pixels.
+    let reading: Frame?
     private let places: [Place], bell: Bell
 
-    init(_ layout: PictureLayout, number: Int32, order: Int) {
+    init(_ layout: PictureLayout, number: Int32, order: Int, isRead: Bool = false) {
         self.layout = layout; self.number = number; self.order = order
+        reading = isRead ? Frame(PictureLayout(width: 2, height: 2, isWhole: true), number: number, order: order) : nil
         places = (0..<layout.count).map { _ in Place() }; bell = Bell()
     }
     /// One that looks like another.
-    init(_ other: Frame, number: Int32, order: Int) { layout = other.layout; self.number = number; self.order = order; places = other.places; bell = other.bell }
+    init(_ other: Frame, number: Int32, order: Int) { layout = other.layout; self.number = number; self.order = order; reading = other.reading; places = other.places; bell = other.bell }
 
     /// How many bands are done, from the first on.
     var count: Int { bell.count.load(ordering: .acquiring) }
@@ -49,7 +56,10 @@ final class Frame: Sendable {
     /// Waits until a band is done.
     func wait(for band: Int) async { if count <= band { await bell.wait(for: band) } }
     /// Tells whoever waits that there is more.
-    func ring() async { if bell.isWaitedFor.load(ordering: .sequentiallyConsistent) { await bell.ring() } }
+    func ring() async {
+        if let reading { await reading.ring() }
+        if bell.isWaitedFor.load(ordering: .sequentiallyConsistent) { await bell.ring() }
+    }
 }
 
 /// Wakes those who wait for a part of a picture.

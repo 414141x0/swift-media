@@ -53,7 +53,7 @@ struct VP8Decoder: ~Copyable {
     private var finished: [Picture] = [], jobs: [VP8Job] = [], count: Int32 = 0, last: Frame?
 
     init() {}
-    mutating func restart() { others = []; map = nil; last = nil; finished = []; jobs = [] }
+    mutating func restart() { self = Self() }
     /// The next picture that is shown. It may still have to be made.
     mutating func next() -> Picture? { finished.isEmpty ? nil : finished.removeFirst() }
     mutating func nextJob() -> VP8Job? { jobs.isEmpty ? nil : jobs.removeFirst() }

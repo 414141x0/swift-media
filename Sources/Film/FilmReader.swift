@@ -27,6 +27,7 @@ public struct FilmReader: ~Copyable {
             case "avc1", "avc3": decoder.h264 = try H264Decoder(configuration: track.configuration.span.bytes)
             case "hvc1", "hev1": decoder.hevc = try HEVCDecoder(configuration: track.configuration.span.bytes)
             case "vp08": decoder.vp8 = VP8Decoder()
+            case "vp09": decoder.vp9 = VP9Decoder()
             default: throw .unsupported
             }
         } else {
@@ -124,21 +125,23 @@ public struct FilmReader: ~Copyable {
 
 /// Finds out what there is to do for the pictures of any film. Exactly one of these is there.
 struct FilmDecoder: ~Copyable {
-    var h264: H264Decoder?, hevc: HEVCDecoder?, vp8: VP8Decoder?
+    var h264: H264Decoder?, hevc: HEVCDecoder?, vp8: VP8Decoder?, vp9: VP9Decoder?
 
-    mutating func restart() { h264?.restart(); hevc?.restart(); vp8?.restart() }
+    mutating func restart() { h264?.restart(); hevc?.restart(); vp8?.restart(); vp9?.restart() }
     mutating func end() { h264?.end(); hevc?.end() }
-    mutating func next() -> Picture? { h264 != nil ? h264!.next() : hevc != nil ? hevc!.next() : vp8!.next() }
+    mutating func next() -> Picture? { h264 != nil ? h264!.next() : hevc != nil ? hevc!.next() : vp8 != nil ? vp8!.next() : vp9!.next() }
     mutating func nextJob() -> FilmJob? {
         if h264 != nil { return h264!.nextJob().map { .h264($0) } }
         if hevc != nil { return hevc!.nextJob().map { .hevc($0) } }
-        return vp8!.nextJob().map { .vp8($0) }
+        if vp8 != nil { return vp8!.nextJob().map { .vp8($0) } }
+        return vp9!.nextJob().map { .vp9($0) }
     }
     /// Reads what a file has for one time.
     mutating func decode(_ r: Range<Int>, of data: [UInt8], time: Int) throws(MediaError) {
         if h264 != nil { try h264!.decode(data.span.bytes.extracting(r), time: time) }
         else if hevc != nil { try hevc!.decode(data.span.bytes.extracting(r), time: time) }
-        else { try vp8!.decode(data, r, time: time) }
+        else if vp8 != nil { try vp8!.decode(data, r, time: time) }
+        else { try vp9!.decode(data, r, time: time) }
     }
     /// Reads a piece of a film that is in no file.
     mutating func decode(unit r: Range<Int>, of data: [UInt8]) throws(MediaError) {

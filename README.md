@@ -31,13 +31,14 @@ let pixels = try await photo.concurrentPixels()    // Upright, with how opaque e
 | Module | |
 |---|---|
 | `Sound` | MP3 and its older layers, AAC (LC), FLAC, Apple Lossless, Opus, Vorbis, and sound that isn't compressed in WAV, RF64, AIFF, AIFF-C, AU, CAF and Ogg. `SoundReader` reads piece by piece into memory of yours, for playing. `Stretcher` plays it faster or slower, with voices as high as they were |
-| `Film` | H.264 and H.265 in MP4 and MOV files or on their own, and HEIC photos. `Picture.forEachPart` and `Picture.mix` hand over the numbers of a picture as they are, and what makes colours of them, for a GPU |
+| `Film` | H.264 and H.265 in MP4 and MOV files or on their own, VP8 and VP9 in WebM files, and HEIC photos. `Picture.forEachPart` and `Picture.mix` hand over the numbers of a picture as they are, and what makes colours of them, for a GPU |
 | `Movies` | What is in MP4, MOV, M4A, HEIF, WebM and Matroska files: tracks, samples, titles, covers, captions, items and their properties |
 
 ## How right it is
 
 - H.264: all 99 of the standard's test films that are progressive, with eight bits and colours for every 2 by 2 pixels, come out bit for bit as from FFmpeg.
 - H.265: so do all 142 test films of the first edition, with 8 and 10 bits. FFmpeg doesn't read one of them; there every picture has the checksum that its film gives for it.
+- VP8 and VP9: all test vectors of both formats that we tried come out bit for bit, with 8, 10 and 12 bits, and with pictures that change their size in the middle of a film.
 - FLAC, Apple Lossless and plain sound are exact. MP3 and AAC differ from FFmpeg by less than two millionths.
 - Opus: speech is bit for bit what the reference decoder makes of the standard's test vectors, and everything else differs from it by less than its 16 bits can show, with any number of channels. Only what fills the gap of a lost packet is our own. Vorbis differs from FFmpeg by less than a ten-thousandth, back to files of the first betas.
 - Damaged files are refused or show something. Tens of thousands of them, each damaged at random, are part of how this was made, and some of the tests.
@@ -48,9 +49,11 @@ On an M4 Pro with 12 cores:
 
 | | swift-media | Others |
 |---|---|---|
-| 1920 by 1080, H.264, 9 Mbit/s | 109 pictures a second on one core, 845 on all | FFmpeg, in assembly: 220 and 1139 |
-| The same with 44 Mbit/s | 44 and 354 | 70 and 417 |
+| 1920 by 1080, H.264, 9 Mbit/s | 128 pictures a second on one core, 877 on all | FFmpeg, in assembly: 220 and 1139 |
+| The same with 44 Mbit/s | 53 and 371 | 70 and 417 |
 | 1920 by 1080, H.265, 2 Mbit/s | 143 and 823 | 373 and 1304 |
+| 1920 by 1080, VP9, 5 Mbit/s | 111 and 411 | 228 and 430 |
+| 1920 by 1080, VP8, 9 Mbit/s | 214 and 1430 | 329 and 2170 |
 | HEIC, 6016 by 6016 | 0.85 s; 0.11 s on all cores | ImageIO with Apple's hardware: 0.19 s |
 | 2 minutes of MP3 | 72 ms | AudioToolbox: 86 ms |
 | 2 minutes of AAC | 36 ms | AudioToolbox: 35 to 46 ms |
@@ -62,7 +65,7 @@ Many pictures of a film are made at once. Each follows the ones it is made from 
 
 ## What is missing
 
-Interlaced H.264, more than 8 bits in H.264 or 10 in H.265, colours for every pixel or every other one, AV1 and AVIF, VP8 and VP9 films, the upper half of HE-AAC, and all writing but of WAV files.
+Interlaced H.264, more than 8 bits in H.264 or 10 in H.265, colours for every pixel or every other one, VP9 with colours for every pixel or every other one, AV1 and AVIF, the upper half of HE-AAC, and all writing but of WAV files.
 
 ## Patents
 

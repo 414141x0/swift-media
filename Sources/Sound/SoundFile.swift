@@ -1,6 +1,7 @@
 // Sound/SoundFile.swift
 // A file with sound in it, of whatever kind.
 
+internal import _Concurrency
 public import MediaBits
 public import Movies
 

@@ -141,7 +141,7 @@ struct H264Decoder: ~Copyable {
         else {
             let before = short.filter { $0.frame.order < order }.sorted { $0.frame.order > $1.frame.order }, after = short.filter { $0.frame.order >= order }.sorted { $0.frame.order < $1.frame.order }
             all = [before + after + long, after + before + long]
-            if all[1].count > 1, all[0].map(\.frame.number) == all[1].map(\.frame.number) { all[1].swapAt(0, 1) }
+            if all[1].count > 1, all[0].map({ $0.frame.number }) == all[1].map({ $0.frame.number }) { all[1].swapAt(0, 1) }
         }
         for l in 0..<(p.kind == .two ? 2 : 1) {
             let n = p.counts[l]

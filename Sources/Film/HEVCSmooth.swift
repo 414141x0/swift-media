@@ -26,7 +26,7 @@ extension HEVCBlocks {
                 if partOf[t] != last { last = partOf[t]; isSharp = last < 0 || looks[Int(last)].isSharp }
                 var s: UInt8 = 0
                 if !isSharp {
-                    if e & 5 != 0, x & mask != 0 || knows(t, t &- 1) { s = Self.strength(n, m, i, i &- 1, e & 1 != 0) }
+                    if e & 5 != 0, x > 0, x & mask != 0 || knows(t, t &- 1) { s = Self.strength(n, m, i, i &- 1, e & 1 != 0) }
                     if e & 10 != 0, y & mask != 0 || knows(t, t &- wide) { s |= Self.strength(n, m, i, i &- wide4, e & 2 != 0) &<< 2 }
                 }
                 edges[i] = s
@@ -35,7 +35,7 @@ extension HEVCBlocks {
     }
     /// Whether the edge between two of the largest blocks is smoothed. The later one says so.
     private mutating func knows(_ t: Int, _ before: Int) -> Bool {
-        guard t % wide > 0 || before != t - 1, before >= 0, partOf[before] >= 0 else { return false }
+        guard before >= 0, partOf[before] >= 0 else { return false }
         return (partOf[t] == partOf[before] || looks[Int(partOf[t])].joins) && (tileOf[t] == tileOf[before] || looks[Int(partOf[t])].joinsTiles)
     }
     @inline(__always) private static func strength(_ notes: Span<UInt8>, _ moved: Span<Moved>, _ i: Int, _ before: Int, _ hasNumbers: Bool) -> UInt8 {

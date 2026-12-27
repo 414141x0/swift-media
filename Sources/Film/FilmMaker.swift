@@ -4,16 +4,16 @@
 import _Concurrency
 
 /// What there is to do for a picture.
-enum FilmJob: Sendable { case h264(H264Job), hevc(HEVCJob) }
+enum FilmJob: Sendable { case h264(H264Job), hevc(HEVCJob), vp8(VP8Job) }
 
 /// Makes one picture after the other, whatever kind of film they are of.
 struct FilmMaker: ~Copyable {
-    private var plain = H264Maker(), wide = HEVCMaker(), isWide = false
+    private var plain = H264Maker(), wide = HEVCMaker(), vp8 = VP8Maker(), kind = 0
 
     mutating func begin(_ j: FilmJob) {
-        switch j { case .h264(let j): isWide = false; plain.begin(j); case .hevc(let j): isWide = true; wide.begin(j) }
+        switch j { case .h264(let j): kind = 0; plain.begin(j); case .hevc(let j): kind = 1; wide.begin(j); case .vp8(let j): kind = 2; vp8.begin(j) }
     }
-    mutating func goOn() -> Progress { isWide ? wide.goOn() : plain.goOn() }
+    mutating func goOn() -> Progress { switch kind { case 0: plain.goOn(); case 1: wide.goOn(); default: vp8.goOn() } }
     /// Makes a picture for which all others that it needs are done.
     mutating func make(_ j: FilmJob) {
         begin(j)
@@ -31,7 +31,7 @@ struct FilmMaker: ~Copyable {
         }
     }
 }
-extension FilmJob { var frame: Frame { switch self { case .h264(let j): j.frame; case .hevc(let j): j.frame } } }
+extension FilmJob { var frame: Frame { switch self { case .h264(let j): j.frame; case .hevc(let j): j.frame; case .vp8(let j): j.frame } } }
 
 /// Hands out what there is to do, the first first. So nobody waits for a picture that nobody makes.
 actor FilmQueue {

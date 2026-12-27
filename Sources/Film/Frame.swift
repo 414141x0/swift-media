@@ -10,7 +10,9 @@ final class Band: Sendable {
     let bytes: [UInt8], wide: [UInt16]
     /// Where its blocks came from, for those pictures that are made from this one.
     let motion: Motion, settled: [Settled]
-    init(bytes: [UInt8] = [], wide: [UInt16] = [], motion: Motion = Motion(), settled: [Settled] = []) { self.bytes = bytes; self.wide = wide; self.motion = motion; self.settled = settled }
+    /// The segments of its units, where a film keeps those.
+    let marks: [UInt8]
+    init(bytes: [UInt8] = [], wide: [UInt16] = [], motion: Motion = Motion(), settled: [Settled] = [], marks: [UInt8] = []) { self.bytes = bytes; self.wide = wide; self.motion = motion; self.settled = settled; self.marks = marks }
 }
 
 /// A picture that others can be made from. It is there from the start, and its bands come one after the other, so several can be made at once.

@@ -10,8 +10,7 @@ public struct FilmReader: ~Copyable {
     private let data: [UInt8]
     /// Where the film comes from, unless a file has nothing else in it.
     public let track: MovieTrack?
-    /// One of both.
-    private var plain: H264Decoder?, wide: HEVCDecoder?
+    private var decoder: FilmDecoder
     /// What is decoded at once, if there is no track.
     private let units: [Range<Int>]
     private var maker = FilmMaker()
@@ -21,21 +20,22 @@ public struct FilmReader: ~Copyable {
     ///   - data: The whole file.
     ///   - track: The film that is wanted. Without it, that is the first one, or all of a file that has nothing but one in it.
     public init(_ data: [UInt8], _ track: MovieTrack? = nil) throws(MediaError) {
-        var track = track, plain: H264Decoder?, wide: HEVCDecoder?, units: [Range<Int>] = []
+        var track = track, decoder = FilmDecoder(), units: [Range<Int>] = []
         if track == nil, Movie.canRead(data.span) { track = try Self.first(data) }
         if let track {
             switch track.codec {
-            case "avc1", "avc3": plain = try H264Decoder(configuration: track.configuration.span.bytes)
-            case "hvc1", "hev1": wide = try HEVCDecoder(configuration: track.configuration.span.bytes)
+            case "avc1", "avc3": decoder.h264 = try H264Decoder(configuration: track.configuration.span.bytes)
+            case "hvc1", "hev1": decoder.hevc = try HEVCDecoder(configuration: track.configuration.span.bytes)
+            case "vp08": decoder.vp8 = VP8Decoder()
             default: throw .unsupported
             }
         } else {
             guard data.count > 5, data[0] == 0, data[1] == 0, data[2] == 1 || data[2] == 0 && data[3] == 1 else { throw .unsupported }
             units = Unit.ranges(data.span.bytes, size: 0)
             // The first unit of the newer kind says so with two bytes that the older one never has.
-            if let u = units.first, u.count > 2, [0x40, 0x42, 0x44, 0x46, 0x4E].contains(data[u.lowerBound]), data[u.lowerBound + 1] & 0xF8 == 0 { wide = HEVCDecoder() } else { plain = H264Decoder() }
+            if let u = units.first, u.count > 2, [0x40, 0x42, 0x44, 0x46, 0x4E].contains(data[u.lowerBound]), data[u.lowerBound + 1] & 0xF8 == 0 { decoder.hevc = HEVCDecoder() } else { decoder.h264 = H264Decoder() }
         }
-        self.data = data; self.track = track; self.units = units; self.plain = plain; self.wide = wide
+        self.data = data; self.track = track; self.units = units; self.decoder = decoder
     }
     private static func first(_ data: [UInt8]) throws(MediaError) -> MovieTrack {
         guard let t = try Movie(data.span).tracks.first(where: { $0.kind == .picture }) else { throw .unsupported }
@@ -43,7 +43,7 @@ public struct FilmReader: ~Copyable {
     }
     /// Goes on with the picture that is seen at a time, in units of the track. A film without one can only begin again.
     public mutating func seek(to time: Int) {
-        if plain != nil { plain!.restart() } else { wide!.restart() }
+        decoder.restart()
         nextSample = track?.key(before: time) ?? 0; from = time; shown = 0
     }
     /// The next picture, or nothing at the end.
@@ -96,10 +96,10 @@ public struct FilmReader: ~Copyable {
         }
     }
 
-    private mutating func nextJob() -> FilmJob? { plain != nil ? plain!.nextJob().map { .h264($0) } : wide!.nextJob().map { .hevc($0) } }
+    private mutating func nextJob() -> FilmJob? { decoder.nextJob() }
     /// The next picture to be shown of those that were read. It may still have to be made.
     private mutating func plan() -> Picture? {
-        while var p = plain != nil ? plain!.next() : wide!.next() {
+        while var p = decoder.next() {
             if track == nil { p.time = shown; shown += 1 }
             if p.time >= from { return p }
         }
@@ -110,17 +110,38 @@ public struct FilmReader: ~Copyable {
         let count = track?.samples.count ?? units.count
         if nextSample > count { return false }
         defer { nextSample += 1 }
-        if nextSample == count { if plain != nil { plain!.end() } else { wide!.end() }; return true }
-        let d = data.span.bytes
+        if nextSample == count { decoder.end(); return true }
         guard let track else {
-            let u = d.extracting(units[nextSample])
-            if plain != nil { try plain!.decode(unit: u, time: 0) } else { try wide!.decode(unit: u, time: 0) }
+            try decoder.decode(unit: units[nextSample], of: data)
             return true
         }
         let s = track.samples[nextSample]
-        guard s.offset >= 0, s.size >= 0, s.offset + s.size <= d.byteCount else { return true }
-        let u = d.extracting(s.offset..<s.offset + s.size)
-        if plain != nil { try plain!.decode(u, time: s.shown) } else { try wide!.decode(u, time: s.shown) }
+        guard s.offset >= 0, s.size >= 0, s.offset + s.size <= data.count else { return true }
+        try decoder.decode(s.offset..<s.offset + s.size, of: data, time: s.shown)
         return true
+    }
+}
+
+/// Finds out what there is to do for the pictures of any film. Exactly one of these is there.
+struct FilmDecoder: ~Copyable {
+    var h264: H264Decoder?, hevc: HEVCDecoder?, vp8: VP8Decoder?
+
+    mutating func restart() { h264?.restart(); hevc?.restart(); vp8?.restart() }
+    mutating func end() { h264?.end(); hevc?.end() }
+    mutating func next() -> Picture? { h264 != nil ? h264!.next() : hevc != nil ? hevc!.next() : vp8!.next() }
+    mutating func nextJob() -> FilmJob? {
+        if h264 != nil { return h264!.nextJob().map { .h264($0) } }
+        if hevc != nil { return hevc!.nextJob().map { .hevc($0) } }
+        return vp8!.nextJob().map { .vp8($0) }
+    }
+    /// Reads what a file has for one time.
+    mutating func decode(_ r: Range<Int>, of data: [UInt8], time: Int) throws(MediaError) {
+        if h264 != nil { try h264!.decode(data.span.bytes.extracting(r), time: time) }
+        else if hevc != nil { try hevc!.decode(data.span.bytes.extracting(r), time: time) }
+        else { try vp8!.decode(data, r, time: time) }
+    }
+    /// Reads a piece of a film that is in no file.
+    mutating func decode(unit r: Range<Int>, of data: [UInt8]) throws(MediaError) {
+        if h264 != nil { try h264!.decode(unit: data.span.bytes.extracting(r), time: 0) } else { try hevc!.decode(unit: data.span.bytes.extracting(r), time: 0) }
     }
 }

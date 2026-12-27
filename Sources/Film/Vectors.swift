@@ -1,0 +1,35 @@
+// Film/Vectors.swift
+// Numbers made wider and narrower. Written out lane by lane, each of these is one instruction or two, and is never a call.
+
+extension SIMD8<Int16> {
+    @inline(__always) init(_ v: SIMD8<UInt8>) { self = SIMD8<Int16>(Int16(v[0]), Int16(v[1]), Int16(v[2]), Int16(v[3]), Int16(v[4]), Int16(v[5]), Int16(v[6]), Int16(v[7])) }
+    /// The lower half of each.
+    @inline(__always) init(low v: SIMD8<Int32>) { self = SIMD8<Int16>(Int16(truncatingIfNeeded: v[0]), Int16(truncatingIfNeeded: v[1]), Int16(truncatingIfNeeded: v[2]), Int16(truncatingIfNeeded: v[3]), Int16(truncatingIfNeeded: v[4]), Int16(truncatingIfNeeded: v[5]), Int16(truncatingIfNeeded: v[6]), Int16(truncatingIfNeeded: v[7])) }
+}
+extension SIMD8<Int32> {
+    @inline(__always) init(_ v: SIMD8<Int16>) { self = SIMD8<Int32>(Int32(v[0]), Int32(v[1]), Int32(v[2]), Int32(v[3]), Int32(v[4]), Int32(v[5]), Int32(v[6]), Int32(v[7])) }
+}
+extension SIMD8<UInt8> {
+    /// The lower half of each.
+    @inline(__always) init(low v: SIMD8<Int16>) { self = SIMD8<UInt8>(UInt8(truncatingIfNeeded: v[0]), UInt8(truncatingIfNeeded: v[1]), UInt8(truncatingIfNeeded: v[2]), UInt8(truncatingIfNeeded: v[3]), UInt8(truncatingIfNeeded: v[4]), UInt8(truncatingIfNeeded: v[5]), UInt8(truncatingIfNeeded: v[6]), UInt8(truncatingIfNeeded: v[7])) }
+}
+extension SIMD8<Int16> {
+    /// Not less than 0 and not more than 255. The signs make the masks, which is faster than comparing.
+    @inline(__always) var limited: SIMD8<Int16> { let low = self & ~(self &>> 15); return (low | (255 &- low) &>> 15) & 255 }
+    /// Not less than -128 and not more than 127.
+    @inline(__always) var limitedSigned: SIMD8<Int16> { (self &+ 128).limited &- 128 }
+    /// How far from zero.
+    @inline(__always) var size: SIMD8<Int16> { let s = self &>> 15; return (self ^ s) &- s }
+}
+extension InlineArray where count == 8, Element == SIMD8<Int16> {
+    /// Rows become columns, with three rounds of shuffling cards.
+    @inline(__always) mutating func transpose() {
+        @inline(__always) func pairs(_ a: Element, _ b: Element) -> (Element, Element) {
+            (Element(a[0], b[0], a[1], b[1], a[2], b[2], a[3], b[3]), Element(a[4], b[4], a[5], b[5], a[6], b[6], a[7], b[7]))
+        }
+        for _ in 0..<3 {
+            let (a, b) = pairs(self[0], self[4]), (c, d) = pairs(self[1], self[5]), (e, f) = pairs(self[2], self[6]), (g, h) = pairs(self[3], self[7])
+            self[0] = a; self[1] = b; self[2] = c; self[3] = d; self[4] = e; self[5] = f; self[6] = g; self[7] = h
+        }
+    }
+}

@@ -15,8 +15,8 @@ enum WideBlocks {
 
     @inline(__always) static func load(_ d: borrowing RawSpan, _ i: Int) -> S { d.load(fromByteOffset: i &* 2, as: S.self) }
     // In halves, since a whole vector isn't always converted at once.
-    @inline(__always) static func wide(_ s: S) -> I { I(lowHalf: SIMD4(truncatingIfNeeded: s.lowHalf), highHalf: SIMD4(truncatingIfNeeded: s.highHalf)) }
-    @inline(__always) static func low(_ v: I) -> S { S(lowHalf: SIMD4(truncatingIfNeeded: v.lowHalf), highHalf: SIMD4(truncatingIfNeeded: v.highHalf)) }
+    @inline(__always) static func wide(_ s: S) -> I { I(s) }
+    @inline(__always) static func low(_ v: I) -> S { S(low: v) }
     /// The numbers that are there with as many bits as there are.
     @inline(__always) static func limited(_ v: I) -> S {
         // What doesn't fit becomes the farthest number on its side.

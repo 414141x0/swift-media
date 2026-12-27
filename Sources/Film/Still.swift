@@ -5,7 +5,7 @@ public import MediaBits
 public import Movies
 import _Concurrency
 
-/// A picture in a HEIC file.
+/// A picture in a HEIC or AVIF file.
 public struct Still: Sendable {
     /// How large it is as it is to be seen, once it is turned upright.
     public let width: Int, height: Int
@@ -48,15 +48,21 @@ public struct Still: Sendable {
         main = item; self.data = data
     }
     private static func parts(of item: StillItem, _ file: StillFile, _ data: [UInt8]) throws(MediaError) -> [StillItem] {
-        if item.codec == "hvc1" { return [item] }
+        if item.codec == "hvc1" || item.codec == "av01" { return [item] }
         guard item.codec == "grid", let r = item.ranges.first, r.count >= 8 else { throw .unsupported }
         let parts = item.parts.compactMap { file[$0] }, down = Int(data[r.lowerBound + 2]) + 1, across = Int(data[r.lowerBound + 3]) + 1
         guard parts.count == across * down, let first = parts.first, first.width > 0, first.height > 0, first.width & 1 == 0, first.height & 1 == 0,
               first.width * across >= item.width, first.height * down >= item.height, first.width * (across - 1) < item.width, first.height * (down - 1) < item.height,
-              parts.allSatisfy({ $0.codec == "hvc1" && $0.width == first.width && $0.height == first.height }) else { throw .damaged }
+              first.codec == "hvc1" || first.codec == "av01", parts.allSatisfy({ $0.codec == first.codec && $0.width == first.width && $0.height == first.height }) else { throw .damaged }
         return parts
     }
-    private static func colors(_ p: StillItem) throws(MediaError) -> PictureColors { try HEVCDecoder(configuration: p.configuration.span.bytes).colors ?? PictureColors() }
+    private static func colors(_ p: StillItem) throws(MediaError) -> PictureColors {
+        if p.codec == "hvc1" { return try HEVCDecoder(configuration: p.configuration.span.bytes).colors ?? PictureColors() }
+        // The first four bytes say what follows once more.
+        var d = AV1Decoder()
+        if p.configuration.count > 4 { try d.decode(p.configuration, 4..<p.configuration.count, time: 0) }
+        return d.colors ?? PictureColors()
+    }
 
     /// Whether data could be such a picture, by its first bytes.
     public static func canRead(_ data: borrowing Span<UInt8>) -> Bool { StillFile.canRead(data) }
@@ -80,11 +86,19 @@ public struct Still: Sendable {
     }
 
     private func decode(_ item: StillItem) throws(MediaError) -> Picture {
+        var maker = FilmMaker()
+        if item.codec == "av01" {
+            let all = item.ranges.count == 1 ? data : item.ranges.flatMap { data[$0] }
+            var d = AV1Decoder()
+            try d.decode(all, item.ranges.count == 1 ? item.ranges[0] : 0..<all.count, time: 0)
+            guard let p = d.next() else { throw .damaged }
+            while let j = d.nextJob() { maker.make(j) }
+            return p
+        }
         var d = try HEVCDecoder(configuration: item.configuration.span.bytes)
         if item.ranges.count == 1 { try d.decode(data.span.bytes.extracting(item.ranges[0]), time: 0) } else { let all = item.ranges.flatMap { data[$0] }; try d.decode(all.span.bytes, time: 0) }
         d.end()
         guard let p = d.next() else { throw .damaged }
-        var maker = FilmMaker()
         while let j = d.nextJob() { maker.make(.hevc(j)) }
         return p
     }

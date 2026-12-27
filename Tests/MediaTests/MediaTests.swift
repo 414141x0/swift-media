@@ -84,13 +84,13 @@ func file(_ name: String) throws -> [UInt8] {
         }
         return (n, h)
     }
-    @Test(arguments: [("high.mp4", 0x3a72_8172_0e71_3a7d), ("base.264", 0xd9c2_2da8_d84c_b089), ("main.mp4", 0xb059_41f0_ee3f_4fd6), ("fine.265", 0x3ac8_bfef_2629_ecc4), ("vp8.webm", 0xa527_f70d_3ba0_c658), ("vp9.webm", 0xb336_0c13_feb8_c14e), ("vp9fine.webm", 0xaaf5_6356_4c4c_3df4)] as [(String, UInt64)])
+    @Test(arguments: [("high.mp4", 0x3a72_8172_0e71_3a7d), ("base.264", 0xd9c2_2da8_d84c_b089), ("main.mp4", 0xb059_41f0_ee3f_4fd6), ("fine.265", 0x3ac8_bfef_2629_ecc4), ("vp8.webm", 0xa527_f70d_3ba0_c658), ("vp9.webm", 0xb336_0c13_feb8_c14e), ("vp9fine.webm", 0xaaf5_6356_4c4c_3df4), ("av1.webm", 0x5304_2bf6_3a8c_b0af), ("av1fine.mkv", 0x8733_4640_b31c_e713)] as [(String, UInt64)])
     func `every pixel is right`(_ name: String, _ sum: UInt64) throws {
         let f = try Self.sum(name)
         #expect(f.count == 12)
         #expect(f.sum == sum)
     }
-    @Test(arguments: ["high.mp4", "main.mp4", "vp8.webm", "vp9.webm", "vp9fine.webm"]) func `a film goes on from any time`(_ name: String) throws {
+    @Test(arguments: ["high.mp4", "main.mp4", "vp8.webm", "vp9.webm", "vp9fine.webm", "av1.webm", "av1fine.mkv"]) func `a film goes on from any time`(_ name: String) throws {
         var film = try FilmReader(file(name))
         var all: [Picture] = []
         while let p = try film.next() { all.append(p) }
@@ -103,7 +103,7 @@ func file(_ name: String) throws -> [UInt8] {
     }
     /// Every number of a picture, and when it is shown.
     static func content(_ p: Picture) -> [Int] { (0..<3).flatMap { p.fullNumbers($0).map(Int.init) } + [p.time] }
-    @Test(arguments: ["high.mp4", "base.264", "main.mp4", "fine.265", "vp8.webm", "vp9.webm", "vp9fine.webm"], [1, 3, 12]) func `many cores make the same as one`(_ name: String, _ workers: Int) async throws {
+    @Test(arguments: ["high.mp4", "base.264", "main.mp4", "fine.265", "vp8.webm", "vp9.webm", "vp9fine.webm", "av1.webm", "av1fine.mkv"], [1, 3, 12]) func `many cores make the same as one`(_ name: String, _ workers: Int) async throws {
         var one = try FilmReader(file(name)), many = try FilmReader(file(name)), all: [[Int]] = [], k = 0
         while let p = try one.next() { all.append(Self.content(p)) }
         try await many.forEach(workers: workers) { p in #expect(Self.content(p) == all[k]); k += 1; return true }
@@ -116,7 +116,7 @@ func file(_ name: String) throws -> [UInt8] {
         while times.count < all.count { let before = times.count; try await film.forEach(workers: 4) { times.append($0.time); return times.count - before < 5 } }
         #expect(times == all)
     }
-    @Test(arguments: ["high.mp4", "main.mp4", "vp8.webm", "vp9.webm", "vp9fine.webm"]) func `the parts of a picture are the picture`(_ name: String) throws {
+    @Test(arguments: ["high.mp4", "main.mp4", "vp8.webm", "vp9.webm", "vp9fine.webm", "av1.webm", "av1fine.mkv"]) func `the parts of a picture are the picture`(_ name: String) throws {
         var film = try FilmReader(file(name))
         let p = try #require(try film.next()), size = p.bytesPerNumber
         var planes = [[UInt16]](repeating: [], count: 3)
@@ -153,9 +153,24 @@ func file(_ name: String) throws -> [UInt8] {
     }
 }
 
+extension StillTests {
+    @Test func `a picture of the newer kind is read as well`() async throws {
+        let s = try Still(file("clear.avif")), p = try s.pixels()
+        #expect(s.width == 202 && s.height == 150 && s.hasAlpha && p.count == 202 * 150 * 4)
+        #expect(try await s.concurrentPixels() == p)
+        #expect(p[(75 * 202 + 20) * 4 + 3] == 255 && p[(75 * 202 + 180) * 4 + 3] == 0)
+    }
+}
+
 @Suite struct DamageTests {
+    @Test func `blocks can come from far outside of a picture`() throws {
+        // The motion in this one is damaged, so that large blocks begin where there is nothing any more.
+        var film = try FilmReader(file("far.mkv")), n = 0
+        while try film.next() != nil { n += 1 }
+        #expect(n == 20)
+    }
     /// Whatever is wrong with a file, it is refused or shows something, and nothing stops.
-    @Test(arguments: ["tone.mp3", "tone.m4a", "tone.flac", "tone-alac.m4a", "tone.caf", "tone.aiff", "tone.ogg", "tone.oga", "tone.opus", "tone.webm", "high.mp4", "base.264", "main.mp4", "fine.265", "vp8.webm", "vp9.webm", "vp9fine.webm", "turned.heic"])
+    @Test(arguments: ["tone.mp3", "tone.m4a", "tone.flac", "tone-alac.m4a", "tone.caf", "tone.aiff", "tone.ogg", "tone.oga", "tone.opus", "tone.webm", "high.mp4", "base.264", "main.mp4", "fine.265", "vp8.webm", "vp9.webm", "vp9fine.webm", "av1.webm", "av1fine.mkv", "turned.heic", "clear.avif"])
     func `damaged files do no harm`(_ name: String) async throws {
         let whole = try file(name)
         var x: UInt64 = 0x9E37_79B9_7F4A_7C15

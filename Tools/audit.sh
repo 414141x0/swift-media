@@ -9,10 +9,10 @@ trap "rm -rf '$out'" EXIT
 export SDKROOT=${SDKROOT:-$(xcrun --show-sdk-path)}
 flags=(-O -wmo -package-name swift_media -parse-as-library -swift-version 6 -enable-experimental-feature Embedded
        -enable-experimental-feature Lifetimes -strict-memory-safety -warnings-as-errors -I $out)
-targets=(MediaBits Movies Sound Film)
+targets=(SIMDKit MediaBits Movies Sound Film)
 failed=0
 for m in $targets; do
-    sources=($root/Sources/$m)
+    sources=($root/Sources/$m(N) $root/Packages/*/Sources/$m(N) $root/.build/checkouts/*/Sources/$m(N))
     if $swiftc $flags -module-name $m -emit-module -emit-module-path $out/$m.swiftmodule \
         -emit-object -o $out/$m.o $sources[1]/**/*.swift 2> $out/log; then
         print "$m: ok ($(stat -f %z $out/$m.o) bytes)"

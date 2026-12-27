@@ -183,6 +183,8 @@ struct HEVCBlocks: ~Copyable {
             var all: [UInt16] = []
             all.reserveCapacity(layout.size(bandsOut))
             for c in 0..<3 { layout.add(bandsOut, &planes[c], isColor: c > 0, to: &all) }
+            // Several pixels are always read at once, even where fewer are left.
+            for _ in 0..<16 { all.append(0) }
             frame!.add(Band(wide: all, settled: settled(bandsOut)))
             bandsOut += 1
         }

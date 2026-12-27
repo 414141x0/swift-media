@@ -1,6 +1,7 @@
 // Film/Reading.swift
 // How films are read: bit by bit, or as a range that gets smaller with each thing that is known.
 
+import SIMDKit
 import MediaBits
 
 /// Bits that belong to whoever reads them. Behind their end there are only zeros.

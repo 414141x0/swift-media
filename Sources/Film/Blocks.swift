@@ -1,6 +1,8 @@
 // Film/Blocks.swift
 // Pixels: what is guessed from around a block or from other pictures, and what is added to it.
 
+import SIMDKit
+
 /// Rows of up to 16 pixels, as they are guessed. Rows are always masked, so that none has to be checked.
 typealias Rows = InlineArray<16, SIMD16<UInt8>>
 
@@ -14,7 +16,7 @@ enum Blocks {
     @inline(__always) static func wide(_ b: B) -> W { W(lowHalf: SIMD8(b.lowHalf), highHalf: SIMD8(b.highHalf)) }
     /// The lower halves of all numbers.
     @inline(__always) static func low(_ w: W) -> B { B(lowHalf: SIMD8(low: w.lowHalf), highHalf: SIMD8(low: w.highHalf)) }
-    @inline(__always) static func narrow(_ w: W) -> B { low((w | (255 &- w) &>> 15) & ~(w &>> 15)) }
+    @inline(__always) static func narrow(_ w: W) -> B { B(lowHalf: SIMD8(clamping: w.lowHalf), highHalf: SIMD8(clamping: w.highHalf)) }
 
     // MARK: - From other pictures
 

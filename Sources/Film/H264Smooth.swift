@@ -1,6 +1,8 @@
 // Film/H264Smooth.swift
 // Makes the edges between blocks softer where they would be seen, which is done once the row of blocks below is there.
 
+import SIMDKit
+
 extension Blocks {
     /// Four pixels at each side of an edge, 16 along it: from the farthest at the one side to the farthest at the other.
     typealias Sides = InlineArray<8, SIMD16<UInt8>>
@@ -31,11 +33,11 @@ extension Blocks {
         let all: InlineArray<8, B> = [g0, g1, g2, g3, g4, g5, g6, g7]
         for r in 0..<count { let v = all[(r &>> 1) & 7]; d.storeBytes(of: r & 1 == 0 ? v.lowHalf : v.highHalf, toByteOffset: at &- 4 &+ r &* stride, as: SIMD8<UInt8>.self) }
     }
-    @inline(__always) static func distance(_ a: W, _ b: W) -> W { let d = a &- b, s = d &>> 15; return (d ^ s) &- s }
+    @inline(__always) static func distance(_ a: W, _ b: W) -> W { W(lowHalf: a.lowHalf.distance(to: b.lowHalf), highHalf: a.highHalf.distance(to: b.highHalf)) }
     /// All bits where `a` is less than `b`.
     @inline(__always) static func less(_ a: W, _ b: W) -> W { (a &- b) &>> 15 }
     @inline(__always) static func pick(_ m: W, _ a: W, _ b: W) -> W { a & m | b & ~m }
-    @inline(__always) static func limit(_ v: W, _ l: W) -> W { let a = pick(less(l, v), l, v), b = .zero &- l; return pick(less(a, b), b, a) }
+    @inline(__always) static func limit(_ v: W, _ l: W) -> W { v.lesser(l).greater(0 &- l) }
 
     /// Smooths brightness, or colour, along 16 pixels. Returns whether anything has to change.
     /// - Parameters:

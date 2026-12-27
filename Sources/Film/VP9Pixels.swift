@@ -1,6 +1,8 @@
 // Film/VP9Pixels.swift
 // Pixels of VP9 films: from between those of other pictures, from around a block, what is added, and softer edges.
 
+import SIMDKit
+
 enum VP9Pixels {
     typealias S = SIMD8<Int16>
     typealias I = SIMD8<Int32>
@@ -29,7 +31,8 @@ enum VP9Pixels {
     }
     /// Between the pixels of a row, for the first eight after three others.
     @inline(__always) private static func between(_ t: Taps, _ d: RawSpan, _ i: Int, _ bits: Int) -> S {
-        sum(t, load(d, i), load(d, i &+ 1), load(d, i &+ 2), load(d, i &+ 3), load(d, i &+ 4), load(d, i &+ 5), load(d, i &+ 6), load(d, i &+ 7), bits)
+        let q = d.load(fromByteOffset: i &* 2, as: SIMD16<Int16>.self)
+        return sum(t, q.eight(from: 0), q.eight(from: 1), q.eight(from: 2), q.eight(from: 3), q.eight(from: 4), q.eight(from: 5), q.eight(from: 6), q.eight(from: 7), bits)
     }
 
     /// Brings pixels from another picture, from between its pixels where there are factors for that.
@@ -380,7 +383,7 @@ enum VP9Pixels {
     }
     @inline(__always) private static func isAny(_ m: S) -> Bool { let a = m.lowHalf | m.highHalf, b = a.lowHalf | a.highHalf; return b[0] | b[1] != 0 }
     /// Everything set where a number is larger than another.
-    @inline(__always) private static func over(_ a: S, _ b: Int16) -> S { (S(repeating: b) &- a) &>> 15 }
+    @inline(__always) private static func over(_ a: S, _ b: Int16) -> S { S.zero.replacing(with: -1, where: a .> S(repeating: b)) }
 
     /// Softens an edge between the fourth and the fifth of eight pixels, for eight rows or columns.
     /// - Parameters:

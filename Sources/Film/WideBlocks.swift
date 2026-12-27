@@ -1,6 +1,8 @@
 // Film/WideBlocks.swift
 // Pixels that can be finer than eight bits, for films with blocks of up to 64 by 64.
 
+import SIMDKit
+
 /// Frequencies, or what comes from them, 32 to a row.
 typealias Waves = InlineArray<1024, Int16>
 /// Pixels from another picture before they are rounded, 64 to a row. They have 14 bits however fine the film is.
@@ -18,16 +20,15 @@ enum WideBlocks {
     @inline(__always) static func wide(_ s: S) -> I { I(s) }
     @inline(__always) static func low(_ v: I) -> S { S(low: v) }
     /// The numbers that are there with as many bits as there are.
-    @inline(__always) static func limited(_ v: I) -> S {
-        // What doesn't fit becomes the farthest number on its side.
-        let s = low(v), sign = low(v &>> 31), isFar = low(v &>> 15) ^ sign, far = sign ^ 32767, m = (isFar | (0 &- isFar)) &>> 15
-        return s & ~m | far & m
-    }
-    @inline(__always) static func within(_ v: S, _ most: Int16) -> S { let a = v & ~(v &>> 15), m = (S(repeating: most) &- a) &>> 15; return a & ~m | S(repeating: most) & m }
-    @inline(__always) static func within(_ v: I, _ most: Int32) -> S { let a = v & ~(v &>> 31), m = (I(repeating: most) &- a) &>> 31; return low(a & ~m | I(repeating: most) & m) }
+    @inline(__always) static func limited(_ v: I) -> S { S(clamping: v) }
+    @inline(__always) static func within(_ v: S, _ most: Int16) -> S { v.limited(0, most) }
+    @inline(__always) static func within(_ v: I, _ most: Int32) -> S { low(v.limited(most)) }
     /// Writes up to eight numbers.
     @inline(__always) static func store(_ v: S, _ d: inout MutableRawSpan, _ i: Int, _ n: Int) {
-        if n >= 8 { d.storeBytes(of: v, toByteOffset: i &* 2, as: S.self); return }
+        if n >= 8 { d.storeBytes(of: v, toByteOffset: i &* 2, as: S.self) } else { storeFew(v, &d, i, n) }
+    }
+    // On its own, since compilers otherwise work with halves and quarters everywhere, only because they are needed here.
+    @inline(never) private static func storeFew(_ v: S, _ d: inout MutableRawSpan, _ i: Int, _ n: Int) {
         if n & 4 != 0 { d.storeBytes(of: v.lowHalf, toByteOffset: i &* 2, as: SIMD4<Int16>.self) }
         if n & 2 != 0 { let h = n & 4 != 0 ? v.highHalf.lowHalf : v.lowHalf.lowHalf; d.storeBytes(of: h, toByteOffset: (i &+ n & 4) &* 2, as: SIMD2<Int16>.self) }
     }
@@ -48,20 +49,27 @@ enum WideBlocks {
             for r in 0..<h { for k in 0..<n { out[((r &+ first) &* 8 &+ k) & 511] = load(d, at &+ r &* stride &+ k &* 8) &<< up } }
             return
         }
+        // Written out, since loops over four or eight factors stay loops.
+        @inline(__always) func sum(_ c: InlineArray<8, Int16>, _ v: (Int) -> S) -> S {
+            let a = v(0) &* c[0] &+ v(1) &* c[1] &+ (v(2) &* c[2] &+ v(3) &* c[3])
+            return taps == 4 ? a : a &+ (v(4) &* c[4] &+ v(5) &* c[5] &+ (v(6) &* c[6] &+ v(7) &* c[7]))
+        }
+        @inline(__always) func wideSum(_ c: InlineArray<8, Int16>, _ v: (Int) -> S) -> I {
+            let a = v(0).products(c[0]) &+ v(1).products(c[1]) &+ (v(2).products(c[2]) &+ v(3).products(c[3]))
+            return taps == 4 ? a : a &+ (v(4).products(c[4]) &+ v(5).products(c[5]) &+ (v(6).products(c[6]) &+ v(7).products(c[7])))
+        }
         /// With eight bits there is room for all of it in 16.
         @inline(__always) func narrow(_ i: Int, _ step: Int, _ c: InlineArray<8, Int16>) -> S {
-            var s = load(d, i &- before &* step) &* c[0]
-            for t in 1..<taps { s &+= load(d, i &+ (t &- before) &* step) &* c[t] }
-            return s
+            if step == 1 { let q = d.load(fromByteOffset: (i &- before) &* 2, as: SIMD16<Int16>.self); return sum(c) { q.eight(from: $0) } }
+            return sum(c) { load(d, i &+ ($0 &- before) &* step) }
         }
         @inline(__always) func full(_ i: Int, _ step: Int, _ c: InlineArray<8, Int16>) -> S {
-            var s = wide(load(d, i &- before &* step)) &* Int32(c[0])
-            for t in 1..<taps { s &+= wide(load(d, i &+ (t &- before) &* step)) &* Int32(c[t]) }
-            return low(s &>> Int32(bits &- 8))
+            low(wideSum(c) { load(d, i &+ ($0 &- before) &* step) } &>> Int32(bits &- 8))
         }
         if fx == 0 || fy == 0 {
             let step = fx == 0 ? stride : 1, c = fx == 0 ? cy : cx
-            if bits == 8 { for r in 0..<h { for k in 0..<n { out[((r &+ first) &* 8 &+ k) & 511] = narrow(at &+ r &* stride &+ k &* 8, step, c) } } }
+            if bits == 8, step == 1 { for r in 0..<h { for k in 0..<n { out[((r &+ first) &* 8 &+ k) & 511] = narrow(at &+ r &* stride &+ k &* 8, 1, c) } } }
+            else if bits == 8 { for r in 0..<h { for k in 0..<n { out[((r &+ first) &* 8 &+ k) & 511] = narrow(at &+ r &* stride &+ k &* 8, step, c) } } }
             else { for r in 0..<h { for k in 0..<n { out[((r &+ first) &* 8 &+ k) & 511] = full(at &+ r &* stride &+ k &* 8, step, c) } } }
             return
         }
@@ -72,9 +80,7 @@ enum WideBlocks {
             if bits == 8 { for r in 0..<h &+ taps &- 1 { rows[r & 127] = narrow(from &+ r &* stride, 1, cx) } }
             else { for r in 0..<h &+ taps &- 1 { rows[r & 127] = full(from &+ r &* stride, 1, cx) } }
             for r in 0..<h {
-                var s = wide(rows[r & 127]) &* Int32(cy[0])
-                for t in 1..<taps { s &+= wide(rows[(r &+ t) & 127]) &* Int32(cy[t]) }
-                out[((r &+ first) &* 8 &+ k) & 511] = low(s &>> 6)
+                out[((r &+ first) &* 8 &+ k) & 511] = low(wideSum(cy) { rows[(r &+ $0) & 127] } &>> 6)
             }
         }
     }

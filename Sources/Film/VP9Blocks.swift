@@ -265,7 +265,7 @@ struct VP9Blocks: ~Copyable {
     private mutating func piece(_ j: VP9Job, _ f: Frame, _ from: Int, _ p: Int, _ b: VP9Block, _ dx: Int, _ dy: Int, _ w: Int, _ h: Int, _ m: SIMD2<Int>, isSecond: Bool) {
         let half = p > 0 ? 1 : 0, px = Int(b.x) &* (8 &>> half) &+ dx, py = Int(b.y) &* (8 &>> half) &+ dy, stride = strides[p], high = 16 &>> half, across = factors(b.filter, m.x), down = factors(b.filter, m.y)
         // Farther outside than this, all pixels are the same.
-        let sx = min(max(px &+ m.x &>> 4, -w &- 8), (layout.width &+ half) &>> half &+ 2)
+        let sx = min(max(px &+ m.x &>> 4, -w &- 5), (layout.width &+ half) &>> half &+ 2)
         let bottom = (layout.height &+ half) &>> half
         var y = 0
         while y < h {

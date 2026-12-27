@@ -120,7 +120,7 @@ struct HEVCDecoder: ~Copyable {
             guard isUsed else { return nil }
             // One that is missing is grey.
             let l = f.layout, g = Frame(l, number: 0, order: order)
-            for k in 0..<l.count { let n = l.size(k) / 3; g.add(Band(wide: [UInt16](repeating: 1 << UInt16(f.bits - 1), count: 2 * n) + [UInt16](repeating: 1 << UInt16(f.colorBits - 1), count: n))) }
+            for k in 0..<l.count { let n = l.size(k) / 3; g.add(Band(wide: [UInt16](repeating: 1 << UInt16(f.bits - 1), count: 2 * n) + [UInt16](repeating: 1 << UInt16(f.colorBits - 1), count: n + 16))) }
             let n = freeNumber()
             kept.append(WideKept(frame: g, time: 0, number: n, crop: f.crop, colors: f.colors, bits: SIMD2(f.bits, f.colorBits), isLong: isLong, isWaiting: false))
             return WideReference(frame: g, order: order, isLong: isLong, number: n)

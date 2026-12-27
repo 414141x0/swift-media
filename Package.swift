@@ -12,11 +12,12 @@ let package = Package(
         .library(name: "Movies", targets: ["Movies"]),
         .library(name: "Film", targets: ["Film"]),
     ],
+    dependencies: [.package(url: "https://github.com/414141x0/swift-simd.git", from: "0.4.1")],
     targets: [
         .target(name: "MediaBits", swiftSettings: settings),
         .target(name: "Movies", dependencies: ["MediaBits"], swiftSettings: settings),
-        .target(name: "Film", dependencies: ["MediaBits", "Movies"], swiftSettings: settings),
-        .target(name: "Sound", dependencies: ["MediaBits", "Movies"], swiftSettings: settings),
+        .target(name: "Film", dependencies: ["MediaBits", "Movies", .product(name: "SIMDKit", package: "swift-simd")], swiftSettings: settings),
+        .target(name: "Sound", dependencies: ["MediaBits", "Movies", .product(name: "SIMDKit", package: "swift-simd")], swiftSettings: settings),
         .testTarget(name: "MediaTests", dependencies: ["Sound", "Movies", "Film"], resources: [.copy("Files")], swiftSettings: settings),
     ]
 )

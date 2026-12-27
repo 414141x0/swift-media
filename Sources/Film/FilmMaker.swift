@@ -4,16 +4,31 @@
 import _Concurrency
 
 /// What there is to do for a picture.
-enum FilmJob: Sendable { case h264(H264Job), hevc(HEVCJob), vp8(VP8Job), vp9(VP9Job) }
+enum FilmJob: Sendable { case h264(H264Job), hevc(HEVCJob), vp8(VP8Job), vp9(VP9Job), av1(AV1Job), grain(GrainJob) }
+
+/// Something large that has its own place.
+private final class Kept<Value: ~Copyable> {
+    var value: Value
+    init(_ v: consuming Value) { value = v }
+}
 
 /// Makes one picture after the other, whatever kind of film they are of.
 struct FilmMaker: ~Copyable {
-    private var plain = H264Maker(), wide = HEVCMaker(), vp8 = VP8Maker(), vp9 = VP9Maker(), kind = 0
+    // They are large. Each is made when it is needed, and none is on the stack, of which tasks have little.
+    private var h264: Kept<H264Maker>?, hevc: Kept<HEVCMaker>?, vp8: Kept<VP8Maker>?
+    private var vp9: Kept<VP9Maker>?, av1: Kept<AV1Maker>?, grain: Kept<GrainMaker>?, kind = 0
 
     mutating func begin(_ j: FilmJob) {
-        switch j { case .h264(let j): kind = 0; plain.begin(j); case .hevc(let j): kind = 1; wide.begin(j); case .vp8(let j): kind = 2; vp8.begin(j); case .vp9(let j): kind = 3; vp9.begin(j) }
+        switch j {
+        case .h264(let j): kind = 0; if h264 == nil { h264 = Kept(H264Maker()) }; h264!.value.begin(j)
+        case .hevc(let j): kind = 1; if hevc == nil { hevc = Kept(HEVCMaker()) }; hevc!.value.begin(j)
+        case .vp8(let j): kind = 2; if vp8 == nil { vp8 = Kept(VP8Maker()) }; vp8!.value.begin(j)
+        case .vp9(let j): kind = 3; if vp9 == nil { vp9 = Kept(VP9Maker()) }; vp9!.value.begin(j)
+        case .av1(let j): kind = 4; if av1 == nil { av1 = Kept(AV1Maker()) }; av1!.value.begin(j)
+        case .grain(let j): kind = 5; if grain == nil { grain = Kept(GrainMaker()) }; grain!.value.begin(j)
+        }
     }
-    mutating func goOn() -> Progress { switch kind { case 0: plain.goOn(); case 1: wide.goOn(); case 2: vp8.goOn(); default: vp9.goOn() } }
+    mutating func goOn() -> Progress { switch kind { case 0: h264!.value.goOn(); case 1: hevc!.value.goOn(); case 2: vp8!.value.goOn(); case 3: vp9!.value.goOn(); case 4: av1!.value.goOn(); default: grain!.value.goOn() } }
     /// Makes a picture for which all others that it needs are done.
     mutating func make(_ j: FilmJob) {
         begin(j)
@@ -31,7 +46,7 @@ struct FilmMaker: ~Copyable {
         }
     }
 }
-extension FilmJob { var frame: Frame { switch self { case .h264(let j): j.frame; case .hevc(let j): j.frame; case .vp8(let j): j.frame; case .vp9(let j): j.frame } } }
+extension FilmJob { var frame: Frame { switch self { case .h264(let j): j.frame; case .hevc(let j): j.frame; case .vp8(let j): j.frame; case .vp9(let j): j.frame; case .av1(let j): j.frame; case .grain(let j): j.frame } } }
 
 /// Hands out what there is to do, the first first. So nobody waits for a picture that nobody makes.
 actor FilmQueue {

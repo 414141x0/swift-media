@@ -707,7 +707,7 @@ struct HEVCBlocks: ~Copyable {
                 // Whole pixels are only copied.
                 let l = m.places[0] >= 0 ? 0 : 1, f = lists[l][Int(m.places[l])].frame, v = V(m.v[l * 2], m.v[l * 2 + 1])
                 if (v.x | v.y) & (c == 0 ? 3 : 7) == 0 {
-                    WideBlocks.copy(f.planes[c], Self.source(f.layout, c, v, x, y), &planes[c], at, stride, c == 0 ? w : w / 2, c == 0 ? h : h / 2)
+                    WideBlocks.copy(f.planes[c], Self.source(f.layout, c, v, x, y), stride, &planes[c], at, stride, c == 0 ? w : w / 2, c == 0 ? h : h / 2)
                     continue
                 }
             }

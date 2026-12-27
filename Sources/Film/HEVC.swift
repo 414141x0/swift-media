@@ -21,6 +21,9 @@ struct HEVCDecoder: ~Copyable {
     private var lastOrder = 0, isBeginning = true, skipsLeading = false
     var lengthSize = 0
 
+    /// What the film says of its colours.
+    var colors: PictureColors? { films.lazy.compactMap { $0?.colors }.first }
+
     init() {}
     /// - Parameter d: What an MP4 file says about how a film is coded.
     init(configuration d: RawSpan) throws(MediaError) {

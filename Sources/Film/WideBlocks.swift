@@ -91,12 +91,12 @@ enum WideBlocks {
             for r in 0..<h { for k in 0..<n { let i = (r &* 8 &+ k) & 511; store(within((a[i] &+ half) &>> down, most), &d, at &+ r &* stride &+ k &* 8, w &- k &* 8) } }
         }
     }
-    /// Takes pixels from another picture as they are.
-    static func copy(_ from: [UInt16], _ start: Int, _ p: inout [UInt16], _ at: Int, _ stride: Int, _ w: Int, _ h: Int) {
+    /// Takes pixels from another picture as they are. Its rows can be farther apart.
+    static func copy(_ from: [UInt16], _ start: Int, _ rows: Int, _ p: inout [UInt16], _ at: Int, _ stride: Int, _ w: Int, _ h: Int) {
         let s = from.span.bytes
         var m = p.mutableSpan
         var d = m.mutableBytes
-        for r in 0..<h { for k in 0..<(w &+ 7) &>> 3 { store(load(s, start &+ r &* stride &+ k &* 8), &d, at &+ r &* stride &+ k &* 8, w &- k &* 8) } }
+        for r in 0..<h { for k in 0..<(w &+ 7) &>> 3 { store(load(s, start &+ r &* rows &+ k &* 8), &d, at &+ r &* stride &+ k &* 8, w &- k &* 8) } }
     }
     /// The same where one is made lighter or darker.
     static func put(_ a: inout Middle, _ b: inout Middle, isBoth: Bool, _ x: Weight, _ y: Weight, _ shift: Int, _ p: inout [UInt16], _ at: Int, _ stride: Int, _ w: Int, _ h: Int, _ bits: Int) {

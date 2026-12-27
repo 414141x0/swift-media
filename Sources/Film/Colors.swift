@@ -3,7 +3,22 @@
 
 import _Concurrency
 
+extension PictureColors {
+    /// How much red and blue there are in brightness. If nobody says so, films in high definition have those of its standard.
+    fileprivate func weights(isLarge: Bool) -> (red: Double, blue: Double) {
+        switch matrix { case 1: (0.2126, 0.0722); case 9, 10: (0.2627, 0.0593); case 4: (0.3, 0.11); case 7: (0.212, 0.087); case 2 where isLarge: (0.2126, 0.0722); default: (0.299, 0.114) }
+    }
+}
 extension Picture {
+    /// How brightness and both numbers for colour, as they are kept, become red, green and blue from 0 to 1: three rows, to be multiplied
+    /// with the three numbers and 1. It is what a shader needs.
+    public var mix: (red: SIMD4<Float>, green: SIMD4<Float>, blue: SIMD4<Float>) {
+        let (r, b) = colors.weights(isLarge: height >= 720), g = 1 - r - b, most = Double(1 << bits - 1), step = Double(1 << (bits - 8))
+        let y = colors.isFull ? 1 / most : 1 / (219 * step), k = colors.isFull ? 1 / most : 1 / (224 * step), middle = 128 * step, black = colors.isFull ? 0 : -16 * step * y
+        func row(_ blue: Double, _ red: Double) -> SIMD4<Float> { SIMD4(Float(y), Float(blue * k), Float(red * k), Float(black - (blue + red) * k * middle)) }
+        return (row(0, 2 * (1 - r)), row(-2 * (1 - b) * b / g, -2 * (1 - r) * r / g), row(2 * (1 - b), 0))
+    }
+
     /// All pixels, row by row, each as red, green, blue and 255, in the colours that the film has.
     public func pixels() -> [UInt8] { rows(0..<height) }
     /// The same, made on several cores.
@@ -27,7 +42,7 @@ extension Picture {
         var bright: Int32, red: Int32, greenBlue: Int32, greenRed: Int32, blue: Int32, black: Int32
         /// - Parameter bits: How fine the numbers are. Colours come eight times as large as they are.
         init(_ c: PictureColors, _ bits: Int, isLarge: Bool) {
-            let (r, b): (Double, Double) = switch c.matrix { case 1: (0.2126, 0.0722); case 9, 10: (0.2627, 0.0593); case 4: (0.3, 0.11); case 7: (0.212, 0.087); case 2 where isLarge: (0.2126, 0.0722); default: (0.299, 0.114) }
+            let (r, b) = c.weights(isLarge: isLarge)
             let most = Double(1 << bits - 1), step = Double(1 << (bits - 8)), y = c.isFull ? 255 / most : 255 / (219 * step), k = c.isFull ? 255 / most : 255 / (224 * step), g = 1 - r - b
             // 14 bits behind the point, of which the colours already have three.
             func whole(_ v: Double, _ s: Double) -> Int32 { Int32((v * s).rounded()) }

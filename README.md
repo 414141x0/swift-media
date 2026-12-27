@@ -21,15 +21,18 @@ try await film.forEach { picture in                // The same on all cores, one
     return true                                    // Whether there is to be more
 }
 
+let words = try Movie(bytes.span).tracks.first { $0.hasCaptions }?.captions(in: bytes.span)   // Who says what, and when
+let more = Caption.all(in: subtitles)              // The same from SubRip and WebVTT files
+
 let photo = try Still(bytes)
 let pixels = try await photo.concurrentPixels()    // Upright, with how opaque each pixel is
 ```
 
 | Module | |
 |---|---|
-| `Sound` | MP3 and its older layers, AAC (LC), FLAC, Apple Lossless, and sound that isn't compressed in WAV, RF64, AIFF, AIFF-C, AU and CAF. `SoundReader` reads piece by piece into memory of yours, for playing |
-| `Film` | H.264 and H.265 in MP4 and MOV files or on their own, and HEIC photos |
-| `Movies` | What is in MP4, MOV, M4A and HEIF files: tracks, samples, titles, covers, items and their properties |
+| `Sound` | MP3 and its older layers, AAC (LC), FLAC, Apple Lossless, and sound that isn't compressed in WAV, RF64, AIFF, AIFF-C, AU and CAF. `SoundReader` reads piece by piece into memory of yours, for playing. `Stretcher` plays it faster or slower, with voices as high as they were |
+| `Film` | H.264 and H.265 in MP4 and MOV files or on their own, and HEIC photos. `Picture.forEachPart` and `Picture.mix` hand over the numbers of a picture as they are, and what makes colours of them, for a GPU |
+| `Movies` | What is in MP4, MOV, M4A and HEIF files: tracks, samples, titles, covers, captions, items and their properties |
 
 ## How right it is
 

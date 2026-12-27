@@ -15,59 +15,67 @@ struct PictureLayout: Sendable, Equatable {
     /// Without what is around it.
     var width = 0, height = 0
     /// How many numbers there are around it, so that things that move in from outside are there: the colour of the nearest edge.
-    static let border = 32
-    var stride: Int { (width + 2 * Self.border + 31) & ~31 }
+    var border = 32
+    var stride: Int { (width + 2 * border + 31) & ~31 }
     var colorStride: Int { stride / 2 }
-    var start: Int { Self.border * stride + Self.border }
-    var colorStart: Int { Self.border / 2 * colorStride + Self.border / 2 }
-    var size: Int { stride * (height + 2 * Self.border) }
+    var start: Int { border * stride + border }
+    var colorStart: Int { border / 2 * colorStride + border / 2 }
+    var size: Int { stride * (height + 2 * border) }
+
+    /// Repeats what is at the edges of a picture outside of them.
+    func extend<T: FixedWidthInteger & BitwiseCopyable>(_ p: inout [T], isColor: Bool) {
+        let w = isColor ? width / 2 : width, h = isColor ? height / 2 : height, s = isColor ? colorStride : stride, b = isColor ? border / 2 : border
+        var m = p.mutableSpan
+        for r in b..<b &+ h {
+            let at = r &* s, first = m[at &+ b], last = m[at &+ b &+ w &- 1]
+            for k in at..<at &+ b { m[k] = first }
+            for k in at &+ b &+ w..<at &+ s { m[k] = last }
+        }
+        for r in 0..<b { for k in 0..<s { m[r &* s &+ k] = m[b &* s &+ k]; m[(b &+ h &+ r) &* s &+ k] = m[(b &+ h &- 1) &* s &+ k] } }
+    }
 }
 
 /// The numbers of one picture.
 struct Planes: Sendable {
     var y: [UInt8], u: [UInt8], v: [UInt8]
     init(_ l: PictureLayout) { y = [UInt8](repeating: 0, count: l.size); u = [UInt8](repeating: 128, count: l.size / 4); v = u }
-
-    /// Repeats what is at the edges outside of them.
-    mutating func extend(_ l: PictureLayout) {
-        Self.extend(&y, l.width, l.height, l.stride, PictureLayout.border)
-        Self.extend(&u, l.width / 2, l.height / 2, l.colorStride, PictureLayout.border / 2)
-        Self.extend(&v, l.width / 2, l.height / 2, l.colorStride, PictureLayout.border / 2)
-    }
-    private static func extend(_ p: inout [UInt8], _ w: Int, _ h: Int, _ stride: Int, _ border: Int) {
-        var m = p.mutableSpan
-        var d = m.mutableBytes
-        for r in 0..<h {
-            let at = (r &+ border) &* stride, a = SIMD16<UInt8>(repeating: d.bytes.load(fromByteOffset: at &+ border, as: UInt8.self)), b = SIMD16<UInt8>(repeating: d.bytes.load(fromByteOffset: at &+ border &+ w &- 1, as: UInt8.self))
-            for k in Swift.stride(from: 0, to: border, by: 16) { d.storeBytes(of: a, toByteOffset: at &+ k, as: SIMD16<UInt8>.self); d.storeBytes(of: b, toByteOffset: at &+ border &+ w &+ k, as: SIMD16<UInt8>.self) }
-        }
-        for r in 0..<border {
-            for (from, to) in [(border, r), (border + h - 1, border + h + r)] {
-                for k in Swift.stride(from: 0, to: stride, by: 16) { d.storeBytes(of: d.bytes.load(fromByteOffset: from * stride + k, as: SIMD16<UInt8>.self), toByteOffset: to * stride + k, as: SIMD16<UInt8>.self) }
-            }
-        }
-    }
 }
 
 /// A picture of a film. It keeps what the decoder made, and is only cut and converted when that is asked for.
 public struct Picture: Sendable {
+    /// What a decoder made, with eight bits for each number, or with more.
+    enum Made: Sendable { case plain(Frame), wide(WideFrame, SIMD2<Int>) }
     /// How large it is to be seen.
     public let width: Int, height: Int
     /// When it is shown, in the units of its track.
     public internal(set) var time: Int
     public let colors: PictureColors
-    let frame: Frame, left: Int, top: Int
+    /// How many bits each number of the film has.
+    public let bits: Int
+    let frame: Made, left: Int, top: Int
 
-    /// The brightness of each pixel, row by row.
-    public var brightness: [UInt8] { Self.cut(frame.planes.y, frame.layout.start + top * frame.layout.stride + left, frame.layout.stride, width, height) }
+    /// The brightness of each pixel, row by row. What is finer than eight bits is rounded down.
+    public var brightness: [UInt8] { numbers(0) }
     /// The two numbers for the colour, each for two rows and columns of pixels.
-    public var blueness: [UInt8] { cut(frame.planes.u) }
-    public var redness: [UInt8] { cut(frame.planes.v) }
-    private func cut(_ p: [UInt8]) -> [UInt8] {
-        Self.cut(p, frame.layout.colorStart + top / 2 * frame.layout.colorStride + left / 2, frame.layout.colorStride, (width + 1) / 2, (height + 1) / 2)
+    public var blueness: [UInt8] { numbers(1) }
+    public var redness: [UInt8] { numbers(2) }
+    /// The numbers with all their bits: 0 for brightness, 1 and 2 for the colour.
+    public func fullNumbers(_ plane: Int) -> [UInt16] {
+        switch frame {
+        case .plain(let f): cut(plane == 0 ? f.planes.y : plane == 1 ? f.planes.u : f.planes.v, f.layout, isColor: plane > 0) { UInt16($0) }
+        case .wide(let f, _): cut(f.planes[plane], f.layout, isColor: plane > 0) { $0 }
+        }
     }
-    private static func cut(_ p: [UInt8], _ start: Int, _ stride: Int, _ w: Int, _ h: Int) -> [UInt8] {
-        [UInt8](capacity: w * h) { out in for r in 0..<h { let s = p.span.extracting(start + r * stride..<start + r * stride + w); for i in 0..<w { out.append(s[i]) } } }
+    private func numbers(_ plane: Int) -> [UInt8] {
+        switch frame {
+        case .plain(let f): return cut(plane == 0 ? f.planes.y : plane == 1 ? f.planes.u : f.planes.v, f.layout, isColor: plane > 0) { $0 }
+        case .wide(let f, let bits): let down = UInt16(bits[plane > 0 ? 1 : 0] - 8); return cut(f.planes[plane], f.layout, isColor: plane > 0) { UInt8(truncatingIfNeeded: $0 &>> down) }
+        }
+    }
+    @inline(__always) private func cut<A: BitwiseCopyable, B>(_ p: [A], _ l: PictureLayout, isColor: Bool, _ change: (A) -> B) -> [B] {
+        let half = isColor ? 1 : 0, stride = isColor ? l.colorStride : l.stride, w = (width + half) >> half, h = (height + half) >> half
+        let start = (isColor ? l.colorStart : l.start) + top >> half * stride + left >> half
+        return [B](capacity: w * h) { out in for r in 0..<h { let s = p.span.extracting(start + r * stride..<start + r * stride + w); for i in 0..<w { out.append(change(s[i])) } } }
     }
 }
 

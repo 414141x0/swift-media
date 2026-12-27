@@ -186,7 +186,7 @@ struct H264Decoder: ~Copyable {
         blocks!.smooth()
         var (planes, motion) = blocks!.next()
         let layout = PictureLayout(width: f.wide * 16, height: f.high * 16)
-        planes.extend(layout)
+        layout.extend(&planes.y, isColor: false); layout.extend(&planes.u, isColor: true); layout.extend(&planes.v, isColor: true)
         part = nil
         count += 1
         var long: Int?, isReset = false
@@ -221,7 +221,7 @@ struct H264Decoder: ~Copyable {
         guard let f = film, let i = kept.indices.filter({ kept[$0].isWaiting }).min(by: { kept[$0].frame.order < kept[$1].frame.order }) else { return }
         kept[i].isWaiting = false
         let k = kept[i]
-        finished.append(Picture(width: k.frame.layout.width - 2 * (f.crop.left + f.crop.right), height: k.frame.layout.height - 2 * (f.crop.top + f.crop.bottom), time: k.time, colors: f.colors, frame: k.frame, left: 2 * f.crop.left, top: 2 * f.crop.top))
+        finished.append(Picture(width: k.frame.layout.width - 2 * (f.crop.left + f.crop.right), height: k.frame.layout.height - 2 * (f.crop.top + f.crop.bottom), time: k.time, colors: f.colors, bits: 8, frame: .plain(k.frame), left: 2 * f.crop.left, top: 2 * f.crop.top))
         if !k.isReference { kept.remove(at: i) }
     }
     private mutating func empty() { while kept.contains(where: { $0.isWaiting }) { show() } }

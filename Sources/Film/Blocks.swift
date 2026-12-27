@@ -58,28 +58,25 @@ enum Blocks {
     static func color(_ d: RawSpan, _ at: Int, _ stride: Int, _ fx: Int, _ fy: Int, _ h: Int, _ out: inout Rows) {
         typealias H = SIMD8<UInt16>
         @inline(__always) func row(_ i: Int) -> H { H(truncatingIfNeeded: d.load(fromByteOffset: i, as: SIMD8<UInt8>.self)) }
-        let a = UInt16((8 - fx) * (8 - fy)), b = UInt16(fx * (8 - fy)), c = UInt16((8 - fx) * fy), e = UInt16(fx * fy)
+        if fx | fy == 0 { for r in 0..<h { out[r & 15] = load(d, at &+ r &* stride) }; return }
+        let right = UInt16(fx), left = 8 &- right, below = UInt16(fy), above = 8 &- below
+        // Across first. Each row is needed twice.
+        @inline(__always) func across(_ i: Int) -> H { row(i) &* left &+ row(i &+ 1) &* right }
+        var last = across(at)
         for r in 0..<h {
-            let i = at &+ r &* stride
-            let v = (row(i) &* a &+ row(i &+ 1) &* b &+ row(i &+ stride) &* c &+ row(i &+ stride &+ 1) &* e &+ 32) &>> 6
+            let next = across(at &+ (r &+ 1) &* stride), v = (last &* above &+ next &* below &+ 32) &>> 6
             out[r & 15] = B(lowHalf: SIMD8<UInt8>(truncatingIfNeeded: v), highHalf: .zero)
+            last = next
         }
     }
     static func weigh(_ a: inout Rows, _ h: Int, _ w: Weight, _ shift: Int) {
-        typealias I = SIMD16<Int32>
-        let half: Int32 = shift > 0 ? 1 << Int32(shift - 1) : 0
-        for r in 0..<h {
-            let v = ((I(truncatingIfNeeded: a[r & 15]) &* w.factor &+ half) &>> Int32(shift)) &+ w.offset
-            a[r & 15] = B(truncatingIfNeeded: v.clamped(lowerBound: .zero, upperBound: I(repeating: 255)))
-        }
+        let half: Int16 = shift > 0 ? 1 << Int16(shift - 1) : 0, f = Int16(truncatingIfNeeded: w.factor), o = Int16(truncatingIfNeeded: w.offset)
+        for r in 0..<h { a[r & 15] = narrow(((wide(a[r & 15]) &* f &+ half) &>> Int16(shift)) &+ o) }
     }
     static func weigh(_ a: inout Rows, _ b: inout Rows, _ h: Int, _ w: Weight, _ x: Weight, _ shift: Int) {
-        typealias I = SIMD16<Int32>
-        let offset = (w.offset &+ x.offset &+ 1) &>> 1
-        for r in 0..<h {
-            let v = ((I(truncatingIfNeeded: a[r & 15]) &* w.factor &+ I(truncatingIfNeeded: b[r & 15]) &* x.factor &+ (1 << Int32(shift))) &>> Int32(shift + 1)) &+ offset
-            a[r & 15] = B(truncatingIfNeeded: v.clamped(lowerBound: .zero, upperBound: I(repeating: 255)))
-        }
+        // The factors of both are never more than 128 together, so there is room for all of it.
+        let f = Int16(truncatingIfNeeded: w.factor), g = Int16(truncatingIfNeeded: x.factor), o = Int16(truncatingIfNeeded: (w.offset &+ x.offset &+ 1) &>> 1), half = Int16(1) << Int16(shift)
+        for r in 0..<h { a[r & 15] = narrow(((wide(a[r & 15]) &* f &+ wide(b[r & 15]) &* g &+ half) &>> Int16(shift + 1)) &+ o) }
     }
     static func mix(_ a: inout Rows, _ b: inout Rows, _ h: Int) { for r in 0..<h { a[r & 15] = average(a[r & 15], b[r & 15]) } }
 

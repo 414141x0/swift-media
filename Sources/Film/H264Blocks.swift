@@ -13,6 +13,9 @@ enum BlockKind: UInt8 {
     @inline(__always) var isIntra: Bool { rawValue &- 1 < 4 }
 }
 
+/// Where one of a block's small blocks is among those around it, eight in a row from the corner on.
+@inline(__always) private func cell(_ x: Int, _ y: Int) -> Int { (y &+ 1) &* 8 &+ x &+ 1 }
+
 /// Decodes the blocks of a picture. What later blocks need of earlier ones is kept for the whole picture.
 struct H264Blocks: ~Copyable {
     typealias V = SIMD2<Int16>
@@ -34,6 +37,9 @@ struct H264Blocks: ~Copyable {
     private var part: H264Part?, look: H264Look?, partNumber: Int32 = -1, order = 0
     private var bits = FilmBits([]), reader: Arithmetic
     var lists: [[Reference]] = [[], []]
+    private var weights: [[Weights]] = [[], []], weightShifts = SIMD2(0, 0), isWeighed = false, isBetween = false, isArithmetic = false
+    /// Which pictures the lists have, 64 for each.
+    private var numbersOfPictures = InlineArray<128, Int32>(repeating: -1)
     private var isTwo = false, scale = 0, lastChange = 0
     /// What frequencies are multiplied with, for 6 lists and 52 steps.
     private var factors4: [Int32] = [], factors8: [Int32] = []
@@ -82,9 +88,11 @@ struct H264Blocks: ~Copyable {
     /// Reads all blocks of a part. Returns false if it is damaged.
     mutating func decode(_ unit: Unit, _ position: Int, _ p: H264Part, _ l: H264Look, _ lists: [[Reference]], order: Int) -> Bool {
         part = p; look = l; self.lists = lists; self.order = order
+        for l in 0..<2 { for (i, r) in lists[l].enumerated().prefix(64) { numbersOfPictures[l * 64 + i] = r.frame.number } }
         partNumber += 1
         smoothing.append((p.smoothing, p.alpha, p.beta, l.colorOffsets))
-        isTwo = p.kind == .two
+        isTwo = p.kind == .two; isArithmetic = l.isArithmetic
+        weights = p.weights; weightShifts = SIMD2(p.brightShift, p.colorShift); isWeighed = !weights[0].isEmpty; isBetween = isTwo && l.bothWeighted == 2
         scale = p.scale; lastChange = 0
         setFactors(l.matrices ?? H264Matrices.flat)
         if isTwo { setBetween() }
@@ -158,8 +166,6 @@ struct H264Blocks: ~Copyable {
 
     // MARK: - A block
 
-    @inline(__always) private func cell(_ x: Int, _ y: Int) -> Int { (y &+ 1) &* 8 &+ x &+ 1 }
-
     /// Looks at what is around the next block.
     private mutating func begin() {
         parts[at] = partNumber
@@ -193,40 +199,52 @@ struct H264Blocks: ~Copyable {
     }
     /// Looks at how what is around it has moved.
     private mutating func beginMotion() {
-        let row = wide * 4, first = y * 4 * row + x * 4, half = wide * 2, corner = y * 2 * half + x * 2
-        for l in 0..<(isTwo ? 2 : 1) {
-            let k = l << 6, vs = l * wide * high * 16, ps = l * wide * high * 4
-            for j in 0..<4 { for i in 0..<4 { places[(k + cell(i, j)) & 127] = -2 } }
-            for i in 0..<4 {
-                let a = (k + cell(i, -1)) & 127, b = (k + cell(-1, i)) & 127
-                places[a] = hasTop ? motion.places[ps + corner - half + i / 2] : -2; v[a] = hasTop ? motion.vectors[vs + first - row + i] : .zero
-                places[b] = hasLeft ? motion.places[ps + corner + i / 2 * half - 1] : -2; v[b] = hasLeft ? motion.vectors[vs + first + i * row - 1] : .zero
-                isFar[a] = places[a] > 0 && directs[topAt] >> (2 + i / 2) & 1 == 0 ? 1 : 0
-                isFar[b] = places[b] > 0 && directs[leftAt] >> (1 + i / 2 * 2) & 1 == 0 ? 1 : 0
+        let row = wide &* 4, first = y &* 4 &* row &+ x &* 4, half = wide &* 2, corner = y &* 2 &* half &+ x &* 2
+        do {
+            let vectors = motion.vectors.span, all = motion.places.span
+            for l in 0..<(isTwo ? 2 : 1) {
+                let k = l &<< 6, vs = l &* wide &* high &* 16 &+ first, ps = l &* wide &* high &* 4 &+ corner
+                for i in 0..<16 { places[(k &+ cell(i & 3, i &>> 2)) & 127] = -2 }
+                for i in 0..<4 {
+                    let a = (k &+ cell(i, -1)) & 127, b = (k &+ cell(-1, i)) & 127
+                    places[a] = hasTop ? all[ps &- half &+ i &>> 1] : -2; v[a] = hasTop ? vectors[vs &- row &+ i] : .zero
+                    places[b] = hasLeft ? all[ps &+ (i &>> 1) &* half &- 1] : -2; v[b] = hasLeft ? vectors[vs &+ i &* row &- 1] : .zero
+                }
+                let c = (k &+ cell(4, -1)) & 127, d = (k &+ cell(-1, -1)) & 127
+                places[c] = hasRight ? all[ps &- half &+ 2] : -2; v[c] = hasRight ? vectors[vs &- row &+ 4] : .zero
+                places[d] = hasCorner ? all[ps &- half &- 1] : -2; v[d] = hasCorner ? vectors[vs &- row &- 1] : .zero
             }
-            let c = (k + cell(4, -1)) & 127, d = (k + cell(-1, -1)) & 127
-            places[c] = hasRight ? motion.places[ps + corner - half + 2] : -2; v[c] = hasRight ? motion.vectors[vs + first - row + 4] : .zero
-            places[d] = hasCorner ? motion.places[ps + corner - half - 1] : -2; v[d] = hasCorner ? motion.vectors[vs + first - row - 1] : .zero
         }
+        guard isArithmetic else { return }
+        let above = hasTop ? Int(directs[topAt]) : 0, left = hasLeft ? Int(directs[leftAt]) : 0
+        for l in 0..<(isTwo ? 2 : 1) {
+            for i in 0..<4 {
+                let a = (l &<< 6 &+ cell(i, -1)) & 127, b = (l &<< 6 &+ cell(-1, i)) & 127
+                isFar[a] = places[a] > 0 && above &>> (2 &+ i &>> 1) & 1 == 0 ? 1 : 0
+                isFar[b] = places[b] > 0 && left &>> (1 &+ i & 2) & 1 == 0 ? 1 : 0
+            }
+        }
+        let changes = changes.span
         for i in 0..<4 {
-            change[cell(i, -1) & 63] = hasTop ? changes[first - row + i] : .zero
-            change[cell(-1, i) & 63] = hasLeft ? changes[first + i * row - 1] : .zero
+            change[cell(i, -1) & 63] = hasTop ? changes[first &- row &+ i] : .zero
+            change[cell(-1, i) & 63] = hasLeft ? changes[first &+ i &* row &- 1] : .zero
         }
     }
     private mutating func keepMotion() {
-        let row = wide * 4, first = y * 4 * row + x * 4, half = wide * 2, corner = y * 2 * half + x * 2
+        let row = wide &* 4, first = y &* 4 &* row &+ x &* 4, half = wide &* 2, corner = y &* 2 &* half &+ x &* 2
         for l in 0..<(isTwo ? 2 : 1) {
-            let k = l << 6, vs = l * wide * high * 16 + first, ps = l * wide * high * 4 + corner
-            for j in 0..<4 { for i in 0..<4 { motion.vectors[vs + j * row + i] = v[(k + cell(i, j)) & 127] } }
-            for j in 0..<2 {
-                for i in 0..<2 {
-                    let p = places[(k + cell(i * 2, j * 2)) & 127]
-                    motion.places[ps + j * half + i] = p
-                    motion.pictures[ps + j * half + i] = p >= 0 ? lists[l][Int(p)].frame.number : -1
-                }
+            let k = l &<< 6, vs = l &* wide &* high &* 16 &+ first, ps = l &* wide &* high &* 4 &+ corner
+            do {
+                var m = motion.vectors.mutableSpan
+                for i in 0..<16 { m[vs &+ (i &>> 2) &* row &+ i & 3] = v[(k &+ cell(i & 3, i &>> 2)) & 127] }
+            }
+            for i in 0..<4 {
+                let p = places[(k &+ cell((i & 1) &* 2, i & 2)) & 127], at = ps &+ (i &>> 1) &* half &+ i & 1
+                motion.places[at] = p
+                motion.pictures[at] = p >= 0 ? numbersOfPictures[l &<< 6 | Int(p) & 63] : -1
             }
         }
-        if look!.isArithmetic { for j in 0..<4 { for i in 0..<4 { changes[first + j * row + i] = change[cell(i, j) & 63] } } }
+        if isArithmetic { var m = changes.mutableSpan; for i in 0..<16 { m[first &+ (i &>> 2) &* row &+ i & 3] = change[cell(i & 3, i &>> 2) & 63] } }
     }
     /// A block that isn't made from other pictures has no motion.
     private mutating func keepNoMotion() {
@@ -246,7 +264,7 @@ struct H264Blocks: ~Copyable {
         kinds[at] = .skipped; scales[at] = UInt8(scale)
         beginMotion()
         for i in 0..<64 { change[i] = .zero }
-        if isTwo { directs[at] = 15; for q in 0..<4 { direct(q) } } else {
+        if isTwo { directs[at] = 15; direct(15) } else {
             let a = cell(-1, 0), b = cell(0, -1)
             let isStill = !hasLeft || !hasTop || places[a & 127] == 0 && v[a & 127] == .zero || places[b & 127] == 0 && v[b & 127] == .zero
             let m = isStill ? .zero : guess(0, 0, 0, 0, 4, 0)
@@ -258,9 +276,9 @@ struct H264Blocks: ~Copyable {
     }
     private mutating func block(_ p: H264Part) -> Bool {
         var kind = 0
-        if look!.isArithmetic { kind = readKind(p.kind) } else { kind = bits.number(); if p.kind == .one { kind = kind < 5 ? kind : kind + 95 } else if p.kind == .two { kind = kind < 23 ? kind : kind + 77 } else { kind += 100 } }
+        if isArithmetic { kind = readKind(p.kind) } else { kind = bits.number(); if p.kind == .one { kind = kind < 5 ? kind : kind + 95 } else if p.kind == .two { kind = kind < 23 ? kind : kind + 77 } else { kind += 100 } }
         if kind == 125 { return plain() }
-        if kind > 125 || p.kind == .one && kind == 4 && look!.isArithmetic { return false }
+        if kind > 125 || p.kind == .one && kind == 4 && isArithmetic { return false }
         var parts = 0, isWhole = false, hasEights = false
         if kind >= 100 {
             let k = kind - 100
@@ -282,7 +300,7 @@ struct H264Blocks: ~Copyable {
         for j in 0..<4 { for i in 0..<4 { change[cell(i, j) & 63] = .zero } }
         var canHaveEights = true
         if isTwo && kind == 22 || !isTwo && kind >= 3 { if !quarterBlocks(kind == 4, &canHaveEights) { return false } }
-        else if isTwo && kind == 0 { directs[at] = 15; for q in 0..<4 { direct(q) }; canHaveEights = film.isDirectCoarse }
+        else if isTwo && kind == 0 { directs[at] = 15; direct(15); canHaveEights = film.isDirectCoarse }
         else if !largeBlocks(kind) { return false }
         keepMotion()
         parts = readParts(isIntra: false)
@@ -330,7 +348,7 @@ struct H264Blocks: ~Copyable {
         }
     }
     private mutating func readEights() -> Bool {
-        let is8 = look!.isArithmetic ? reader.bit(399 + (hasLeft ? Int(flags[leftAt] >> 3 & 1) : 0) + (hasTop ? Int(flags[topAt] >> 3 & 1) : 0)) == 1 : bits.flag()
+        let is8 = isArithmetic ? reader.bit(399 + (hasLeft ? Int(flags[leftAt] >> 3 & 1) : 0) + (hasTop ? Int(flags[topAt] >> 3 & 1) : 0)) == 1 : bits.flag()
         if is8 { flags[at] |= 8 }
         return is8
     }
@@ -347,7 +365,7 @@ struct H264Blocks: ~Copyable {
             let i = k & 1 | k >> 1 & 2, j = k >> 1 & 1 | k >> 2 & 2, a = direction[cell(i - 1, j) & 63], b = direction[cell(i, j - 1) & 63]
             let usual = min(a, b) < 0 ? 2 : Int(min(a, b))
             var d = usual
-            if look!.isArithmetic {
+            if isArithmetic {
                 if reader.bit(68) == 0 { d = reader.bit(69); d |= reader.bit(69) << 1; d |= reader.bit(69) << 2; if d >= usual { d += 1 } }
             } else if !bits.flag() { d = bits.take(3); if d >= usual { d += 1 } }
             for q in 0..<(hasEights ? 2 : 1) { for p in 0..<(hasEights ? 2 : 1) { direction[cell(i + p, j + q) & 63] = Int8(d) } }
@@ -355,13 +373,13 @@ struct H264Blocks: ~Copyable {
         for j in 0..<4 { for i in 0..<4 { directions[first + j * row + i] = direction[cell(i, j) & 63] } }
     }
     private mutating func readColorKind() -> Int {
-        guard look!.isArithmetic else { return bits.number() }
+        guard isArithmetic else { return bits.number() }
         let c = (hasLeft && colorKinds[leftAt] != 0 ? 1 : 0) + (hasTop && colorKinds[topAt] != 0 ? 1 : 0)
         return reader.bit(64 + c) == 0 ? 0 : reader.bit(67) == 0 ? 1 : reader.bit(67) == 0 ? 2 : 3
     }
     /// Which quarters have numbers, and above them, whether colours have.
     private mutating func readParts(isIntra: Bool) -> Int {
-        guard look!.isArithmetic else {
+        guard isArithmetic else {
             let k = bits.number()
             if film.colorKind == 0 {
                 guard k < 16 else { return -1 }
@@ -403,7 +421,8 @@ struct H264Blocks: ~Copyable {
         if same == 1 { return pa == place ? v[a] : pb == place ? v[b] : v[c] }
         if pb == -2, pc == -2, pa != -2 { return v[a] }
         let p = v[a], q = v[b], r = v[c]
-        return pointwiseMax(pointwiseMin(p, q), pointwiseMin(pointwiseMax(p, q), r))
+        @inline(__always) func middle(_ a: Int16, _ b: Int16, _ c: Int16) -> Int16 { max(min(a, b), min(max(a, b), c)) }
+        return V(middle(p.x, q.x, r.x), middle(p.y, q.y, r.y))
     }
     private mutating func fill(_ l: Int, _ i: Int, _ j: Int, _ w: Int, _ h: Int, _ m: V, _ place: Int8) {
         for r in j..<j + h { for q in i..<i + w { let c = (l << 6 + cell(q, r)) & 127; v[c] = m; places[c] = place } }
@@ -411,7 +430,7 @@ struct H264Blocks: ~Copyable {
     private mutating func readPlace(_ l: Int, _ i: Int, _ j: Int) -> Int8? {
         let n = part!.counts[l]
         if n == 1 { return 0 }
-        guard look!.isArithmetic else { let r = n == 2 ? bits.take(1) ^ 1 : bits.number(); return r < n && r < lists[l].count ? Int8(r) : nil }
+        guard isArithmetic else { let r = n == 2 ? bits.take(1) ^ 1 : bits.number(); return r < n && r < lists[l].count ? Int8(r) : nil }
         var c = Int(isFar[(l << 6 + cell(i - 1, j)) & 127]) + 2 * Int(isFar[(l << 6 + cell(i, j - 1)) & 127]), r = 0
         while reader.bit(54 + c) == 1 { r += 1; c = c >> 2 + 4; if r >= 32 { return nil } }
         return r < n && r < lists[l].count ? Int8(r) : nil
@@ -419,7 +438,7 @@ struct H264Blocks: ~Copyable {
     private mutating func setFar(_ l: Int, _ i: Int, _ j: Int, _ w: Int, _ h: Int, _ v: Bool) { for r in j..<j + h { for q in i..<i + w { isFar[(l << 6 + cell(q, r)) & 127] = v ? 1 : 0 } } }
     /// How the motion of a piece differs from what was expected.
     private mutating func readChange(_ l: Int, _ i: Int, _ j: Int, _ w: Int, _ h: Int) -> V {
-        guard look!.isArithmetic else { let a = bits.signedNumber(), b = bits.signedNumber(); return V(Int16(truncatingIfNeeded: a), Int16(truncatingIfNeeded: b)) }
+        guard isArithmetic else { let a = bits.signedNumber(), b = bits.signedNumber(); return V(Int16(truncatingIfNeeded: a), Int16(truncatingIfNeeded: b)) }
         let a = change[cell(i - 1, j) & 63], b = change[cell(i, j - 1) & 63]
         var m = V.zero, size = SIMD2<UInt8>.zero
         for k in 0..<2 {
@@ -468,7 +487,7 @@ struct H264Blocks: ~Copyable {
         for q in 0..<4 {
             var k = 0
             if isTwo {
-                if look!.isArithmetic {
+                if isArithmetic {
                     if reader.bit(36) == 1 {
                         if reader.bit(37) == 0 { k = 1 + reader.bit(39) } else {
                             k = 3
@@ -483,13 +502,14 @@ struct H264Blocks: ~Copyable {
                 shapes[q] = [0, 0, 0, 0, 1, 2, 1, 2, 1, 2, 3, 3, 3][k]; uses[q] = [0, 1, 2, 3, 1, 1, 2, 2, 3, 3, 1, 2, 3][k]
                 if k == 0 { directs[at] |= 1 << UInt8(q); if !film.isDirectCoarse { canHaveEights = false } }
             } else {
-                k = look!.isArithmetic ? reader.bit(21) == 1 ? 0 : reader.bit(22) == 0 ? 1 : reader.bit(23) == 1 ? 2 : 3 : bits.number()
+                k = isArithmetic ? reader.bit(21) == 1 ? 0 : reader.bit(22) == 0 ? 1 : reader.bit(23) == 1 ? 2 : 3 : bits.number()
                 guard k < 4 else { return false }
                 shapes[q] = k
             }
             if shapes[q] != 0 { canHaveEights = false }
         }
-        for q in 0..<4 where uses[q] == 0 { direct(q); for l in 0..<2 { setFar(l, q & 1 * 2, q >> 1 * 2, 2, 2, false) } }
+        let isFound = (0..<4).reduce(0) { uses[$1] == 0 ? $0 | 1 << $1 : $0 }
+        if isFound != 0 { direct(isFound); for q in 0..<4 where uses[q] == 0 { for l in 0..<2 { setFar(l, (q & 1) * 2, (q >> 1) * 2, 2, 2, false) } } }
         for l in 0..<(isTwo ? 2 : 1) {
             for q in 0..<4 where uses[q] != 0 {
                 if uses[q] >> l & 1 == 1 { if isFirst { found[l * 4 + q] = 0 } else { guard let p = readPlace(l, (q & 1) * 2, (q >> 1) * 2) else { return false }; found[l * 4 + q] = p } }
@@ -510,49 +530,60 @@ struct H264Blocks: ~Copyable {
         }
         return true
     }
-    /// The motion of a quarter that is found without reading any.
-    private mutating func direct(_ q: Int) {
-        let qx = (q & 1) * 2, qy = (q >> 1) * 2
-        guard let other = lists[1].first, !lists[0].isEmpty else { fill(0, qx, qy, 2, 2, .zero, -1); fill(1, qx, qy, 2, 2, .zero, -1); return }
-        let n = film.isDirectCoarse ? 1 : 2, w = 3 - n, isSpatial = part!.isDirectSpatial, all = wide * high, row = wide * 4
+    /// The motion of quarters that is found without reading any.
+    /// - Parameter quarters: A bit for each.
+    private mutating func direct(_ quarters: Int) {
+        guard let other = lists[1].first, !lists[0].isEmpty else { for l in 0..<2 { for q in 0..<4 where quarters >> q & 1 == 1 { fill(l, (q & 1) * 2, (q >> 1) * 2, 2, 2, .zero, -1) } }; return }
+        let isCoarse = film.isDirectCoarse, n = isCoarse ? 1 : 2, w = 3 - n, all = wide &* high, row = wide &* 4
+        let motion = other.frame.motion, vectors = motion.vectors.span, places = motion.places.span
         // Where the same place of the other picture came from.
-        @inline(__always) func then(_ i: Int, _ j: Int) -> (V, Int8, Int32) {
-            let a = film.isDirectCoarse ? qx / 2 * 3 : i, b = film.isDirectCoarse ? qy / 2 * 3 : j, m = other.frame.motion
-            let vi = (y * 4 + b) * row + x * 4 + a, pi = (y * 2 + qy / 2) * wide * 2 + x * 2 + qx / 2
-            return m.places[pi] >= 0 ? (m.vectors[vi], m.places[pi], m.pictures[pi]) : (m.vectors[vi + all * 16], m.places[pi + all * 4], m.pictures[pi + all * 4])
+        let corner = y &* 4 &* row &+ x &* 4, half = y &* 4 &* wide &+ x &* 2
+        @inline(__always) func then(_ i: Int, _ j: Int) -> (vector: V, place: Int, at: Int) {
+            let a = isCoarse ? i / 2 &* 3 : i, b = isCoarse ? j / 2 &* 3 : j, v = corner &+ b &* row &+ a, p = half &+ j / 2 &* wide &* 2 &+ i / 2
+            return places[p] >= 0 ? (vectors[v], Int(places[p]), p) : (vectors[v &+ all &* 16], Int(places[p &+ all &* 4]), p &+ all &* 4)
         }
-        if isSpatial {
-            var p = SIMD2<Int8>(-1, -1), g = InlineArray<2, V>(repeating: .zero)
-            for l in 0..<2 {
-                let k = l << 6, a = places[(k + cell(-1, 0)) & 127], b = places[(k + cell(0, -1)) & 127]
-                var c = places[(k + cell(4, -1)) & 127]
-                if c == -2 { c = places[(k + cell(-1, -1)) & 127] }
-                let u = min(UInt8(bitPattern: max(a, -1)), UInt8(bitPattern: max(b, -1)), UInt8(bitPattern: max(c, -1)))
-                p[l] = Int8(bitPattern: u)
-                if p[l] >= 0 { g[l] = guess(l, p[l], 0, 0, 4, 0) }
-            }
-            if p[0] < 0, p[1] < 0 { fill(0, qx, qy, 2, 2, .zero, 0); fill(1, qx, qy, 2, 2, .zero, 0); return }
-            for j in 0..<n {
-                for i in 0..<n {
-                    let (m, place, _) = then(qx + i, qy + j), isStill = !other.isLong && place == 0 && abs(Int(m.x)) < 2 && abs(Int(m.y)) < 2
-                    for l in 0..<2 { fill(l, qx + i, qy + j, w, w, p[l] < 0 || p[l] == 0 && isStill ? .zero : g[l], p[l]) }
+        guard part!.isDirectSpatial else {
+            for q in 0..<4 where quarters >> q & 1 == 1 {
+                for k in 0..<n * n {
+                    let i = (q & 1) * 2 + k % n, j = (q >> 1) * 2 + k / n, (m, place, at) = then(i, j), picture = motion.pictures[at]
+                    let p = place < 0 ? 0 : lists[0].firstIndex { $0.frame.number == picture } ?? 0, r = lists[0][p]
+                    let d = min(max(other.frame.order - r.frame.order, -128), 127), e = min(max(order - r.frame.order, -128), 127)
+                    var a = m, b = V.zero
+                    if place < 0 { a = .zero } else if !r.isLong, d != 0 {
+                        let s = min(max((e * ((16384 + abs(d / 2)) / d) + 32) >> 6, -1024), 1023)
+                        a = V(Int16(truncatingIfNeeded: (s * Int(m.x) + 128) >> 8), Int16(truncatingIfNeeded: (s * Int(m.y) + 128) >> 8))
+                        b = a &- m
+                    }
+                    fill(0, i, j, w, w, a, Int8(p)); fill(1, i, j, w, w, b, 0)
                 }
             }
             return
         }
-        for j in 0..<n {
-            for i in 0..<n {
-                let (m, place, picture) = then(qx + i, qy + j)
-                let p = place < 0 ? 0 : lists[0].firstIndex { $0.frame.number == picture } ?? 0, r = lists[0][p]
-                let d = min(max(other.frame.order - r.frame.order, -128), 127), e = min(max(order - r.frame.order, -128), 127)
-                var a = m, b = V.zero
-                if place < 0 { a = .zero } else if !r.isLong, d != 0 {
-                    let s = min(max((e * ((16384 + abs(d / 2)) / d) + 32) >> 6, -1024), 1023)
-                    a = V(Int16(truncatingIfNeeded: (s * Int(m.x) + 128) >> 8), Int16(truncatingIfNeeded: (s * Int(m.y) + 128) >> 8))
-                    b = a &- m
-                }
-                fill(0, qx + i, qy + j, w, w, a, Int8(p)); fill(1, qx + i, qy + j, w, w, b, 0)
+        var p = SIMD2<Int8>(0, 0), g = InlineArray<2, V>(repeating: .zero)
+        for l in 0..<2 {
+            let k = l &<< 6, a = self.places[(k &+ cell(-1, 0)) & 127], b = self.places[(k &+ cell(0, -1)) & 127]
+            var c = self.places[(k &+ cell(4, -1)) & 127]
+            if c == -2 { c = self.places[(k &+ cell(-1, -1)) & 127] }
+            // The nearest one of those that are there.
+            p[l] = Int8(bitPattern: min(UInt8(bitPattern: max(a, -1)), UInt8(bitPattern: max(b, -1)), UInt8(bitPattern: max(c, -1))))
+            if p[l] >= 0 { g[l] = guess(l, p[l], 0, 0, 4, 0) }
+        }
+        let isNowhere = p[0] < 0 && p[1] < 0
+        if isNowhere { p = .zero }
+        // What doesn't move there doesn't move here either.
+        var still = 0
+        if !isNowhere, !other.isLong, p[0] == 0 && g[0] != .zero || p[1] == 0 && g[1] != .zero {
+            for q in 0..<4 where quarters >> q & 1 == 1 {
+                for k in 0..<n * n { let (m, place, _) = then((q & 1) * 2 + k % n, (q >> 1) * 2 + k / n); if place == 0, m.x &+ 1 >= 0, m.x < 2, m.y &+ 1 >= 0, m.y < 2 { still |= 1 << (q * 4 + k) } }
             }
+        }
+        if quarters == 15, still == 0 || isCoarse && still == 0x1111 {
+            flags[at] |= 16
+            for l in 0..<2 { fill(l, 0, 0, 4, 4, still != 0 && p[l] == 0 ? .zero : g[l], p[l]) }
+            return
+        }
+        for q in 0..<4 where quarters >> q & 1 == 1 {
+            for k in 0..<n * n { for l in 0..<2 { fill(l, (q & 1) * 2 + k % n, (q >> 1) * 2 + k / n, w, w, still >> (q * 4 + k) & 1 == 1 && p[l] == 0 ? .zero : g[l], p[l]) } }
         }
     }
 
@@ -563,7 +594,7 @@ struct H264Blocks: ~Copyable {
         quarters[at] = UInt8(parts)
         if parts != 0 || whole >= 0 {
             var d = 0
-            if look!.isArithmetic {
+            if isArithmetic {
                 var c = lastChange != 0 ? 1 : 0
                 while reader.bit(60 + c) == 1 { c = 2 + c >> 1; d += 1; if d > 104 { return false } }
                 d = d & 1 == 1 ? (d + 1) >> 1 : -(d >> 1)
@@ -581,7 +612,7 @@ struct H264Blocks: ~Copyable {
     private mutating func colorScale(_ c: Int) -> Int { Int(H264Tables.colorScale[min(max(scale + look!.colorOffsets[c], 0), 51)]) }
 
     private mutating func readNumbers(_ parts: Int, _ isWhole: Bool, _ hasEights: Bool) -> Bool {
-        let isIntra = kinds[at].isIntra, isArithmetic = look!.isArithmetic
+        let isIntra = kinds[at].isIntra
         var isNumbered: UInt16 = 0
         for i in 0..<32 { isMean[i] = 0 }
         if isWhole {
@@ -751,13 +782,13 @@ struct H264Blocks: ~Copyable {
     private mutating func plain() -> Bool {
         kinds[at] = .plain
         var i = 0
-        if look!.isArithmetic { i = reader.byte } else { bits.align(); i = bits.position / 8 }
-        let n = film.colorKind > 0 ? 384 : 256, d = look!.isArithmetic ? reader.data : bits.data
+        if isArithmetic { i = reader.byte } else { bits.align(); i = bits.position / 8 }
+        let n = film.colorKind > 0 ? 384 : 256, d = isArithmetic ? reader.data : bits.data
         guard i + n <= d.count else { return false }
         let p = layout.start + y * 16 * layout.stride + x * 16, c = layout.colorStart + y * 8 * layout.colorStride + x * 8
         for r in 0..<16 { for k in 0..<16 { planes.y[p + r * layout.stride + k] = d[i + r * 16 + k] } }
         if film.colorKind > 0 { for r in 0..<8 { for k in 0..<8 { planes.u[c + r * layout.colorStride + k] = d[i + 256 + r * 8 + k]; planes.v[c + r * layout.colorStride + k] = d[i + 320 + r * 8 + k] } } }
-        if look!.isArithmetic { reader.start(at: i + n) } else { bits.position = (i + n) * 8 }
+        if isArithmetic { reader.start(at: i + n) } else { bits.position = (i + n) * 8 }
         for j in 0..<4 { for k in 0..<4 { count[cell(k, j) & 63] = 16 } }
         for k in 0..<2 { for j in 0..<2 { for h in 0..<2 { colorCount[(k * 32 + cell(h, j)) & 63] = 16 } } }
         keepCounts(); keepNoMotion()
@@ -780,18 +811,18 @@ struct H264Blocks: ~Copyable {
         let a = places[cell(i, j) & 127], b = isTwo ? places[(64 + cell(i, j)) & 127] : -1, m = v[cell(i, j) & 127], o = v[(64 + cell(i, j)) & 127]
         guard a >= 0 || b >= 0, a < lists[0].count, b < lists[1].count else { return }
         let px = x * 16 + i * 4, py = y * 16 + j * 4
-        let p = part!, isWeighed = !p.weights[0].isEmpty, isBetween = isTwo && look!.bothWeighted == 2 && a >= 0 && b >= 0
+        let isBetween = isBetween && a >= 0 && b >= 0
         let first = a >= 0 ? lists[0][Int(a)].frame : nil, second = b >= 0 ? lists[1][Int(b)].frame : nil
         let share = isBetween ? between[Int(a) * lists[1].count + Int(b)] : 0x7FFF
         for c in 0..<(film.colorKind > 0 ? 3 : 1) {
             if let f = first { Self.fetch(f, c, px, py, m, w * 4, h * 4, &rows) }
             if let f = second { if first != nil { Self.fetch(f, c, px, py, o, w * 4, h * 4, &rows2) } else { Self.fetch(f, c, px, py, o, w * 4, h * 4, &rows) } }
-            let n = c == 0 ? h * 4 : h * 2, shift = c == 0 ? p.brightShift : p.colorShift
+            let n = c == 0 ? h * 4 : h * 2, shift = c == 0 ? weightShifts[0] : weightShifts[1]
             if first != nil, second != nil {
-                if isWeighed { Blocks.weigh(&rows, &rows2, n, p.weights[0][Int(a)].all[c], p.weights[1][Int(b)].all[c], shift) }
+                if isWeighed { Blocks.weigh(&rows, &rows2, n, weights[0][Int(a)].all[c], weights[1][Int(b)].all[c], shift) }
                 else if isBetween, share != 0x7FFF, share >> 2 != 32, share >> 2 >= -64, share >> 2 <= 128 { Blocks.weigh(&rows, &rows2, n, Weight(factor: 64 - share >> 2), Weight(factor: share >> 2), 5) }
                 else { Blocks.mix(&rows, &rows2, n) }
-            } else if isWeighed { Blocks.weigh(&rows, n, first != nil ? p.weights[0][Int(a)].all[c] : p.weights[1][Int(b)].all[c], shift) }
+            } else if isWeighed { Blocks.weigh(&rows, n, first != nil ? weights[0][Int(a)].all[c] : weights[1][Int(b)].all[c], shift) }
             if c == 0 { Blocks.store(&rows, &planes.y, layout.start + py * layout.stride + px, layout.stride, w * 4, h * 4) }
             else if c == 1 { Blocks.store(&rows, &planes.u, layout.colorStart + py / 2 * layout.colorStride + px / 2, layout.colorStride, w * 2, h * 2) }
             else { Blocks.store(&rows, &planes.v, layout.colorStart + py / 2 * layout.colorStride + px / 2, layout.colorStride, w * 2, h * 2) }

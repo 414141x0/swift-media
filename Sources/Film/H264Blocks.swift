@@ -45,9 +45,10 @@ enum BlockKind: UInt8 {
 }
 
 /// Where one of a block's small blocks is among those around it, eight in a row from the corner on.
-@inline(__always) private func cell(_ x: Int, _ y: Int) -> Int { (y &+ 1) &* 8 &+ x &+ 1 }
+@inline(__always) func cell(_ x: Int, _ y: Int) -> Int { (y &+ 1) &* 8 &+ x &+ 1 }
 
-/// Decodes the blocks of a picture. What later blocks need of earlier ones is kept for the whole picture.
+/// Decodes the blocks of a picture. What later blocks need of earlier ones is kept for the whole picture. `H264Writer` uses the same, so that
+/// what it expects is what is seen.
 struct H264Blocks: ~Copyable {
     typealias V = SIMD2<Int16>
     var film: H264Film
@@ -59,45 +60,45 @@ struct H264Blocks: ~Copyable {
     // its motion was found.
     var parts: [Int32], kinds: [BlockKind], scales: [UInt8], quarters: [UInt8], numbered: [UInt16], flags: [UInt8]
     /// Which quarters found their motion on their own, and how colours are guessed.
-    private var directs: [UInt8], colorKinds: [UInt8]
+    var directs: [UInt8], colorKinds: [UInt8]
     // For each four by four pixels: how many numbers, in which direction, and how motion differs from what was guessed.
-    private var counts: [UInt8], colorCounts: [UInt8], directions: [Int8], changes: [SIMD4<UInt8>]
+    var counts: [UInt8], colorCounts: [UInt8], directions: [Int8], changes: [SIMD4<UInt8>]
     /// Each part of the picture, for what is smoothed later.
     var smoothing: [(kind: Int, alpha: Int, beta: Int, colors: SIMD2<Int>)] = []
 
     // The picture that is made: how many blocks of each row are done, how many rows are, and are smooth, and how many bands are out.
-    private var frame: Frame?, isReference = false, rowCounts: [Int32], rowsDone = 0, rowsSmooth = 0, bandsOut = 0
+    var frame: Frame?, isReference = false, rowCounts: [Int32], rowsDone = 0, rowsSmooth = 0, bandsOut = 0
 
     // The part that is read.
-    private var isPartDone = true, isRead = false, isFresh = false, skips = -1, isMoving = false, toMake: (parts: Int, whole: Int, hasEights: Bool)?
+    var isPartDone = true, isRead = false, isFresh = false, skips = -1, isMoving = false, toMake: (parts: Int, whole: Int, hasEights: Bool)?
     /// How many bands of each picture in the lists are known to be there.
-    private var known = InlineArray<128, Int32>(repeating: 0)
+    var known = InlineArray<128, Int32>(repeating: 0)
     /// The numbers of those bands that were used already, for each picture in the lists.
-    private var pixels: [[UInt8]] = []
-    private var part: H264Part?, look: H264Look?, partNumber: Int32 = -1, order = 0
-    private var bits = FilmBits([]), reader: Arithmetic
+    var pixels: [[UInt8]] = []
+    var part: H264Part?, look: H264Look?, partNumber: Int32 = -1, order = 0
+    var bits = FilmBits([]), reader: Arithmetic
     var lists: [[Reference]] = [[], []]
-    private var weights: [[Weights]] = [[], []], weightShifts = SIMD2(0, 0), isWeighed = false, isBetween = false, isArithmetic = false
+    var weights: [[Weights]] = [[], []], weightShifts = SIMD2(0, 0), isWeighed = false, isBetween = false, isArithmetic = false
     /// Which pictures the lists have, 64 for each.
-    private var numbersOfPictures = InlineArray<128, Int32>(repeating: -1)
-    private var isTwo = false, scale = 0, lastChange = 0
+    var numbersOfPictures = InlineArray<128, Int32>(repeating: -1)
+    var isTwo = false, scale = 0, lastChange = 0
     /// What frequencies are multiplied with, for 6 lists and 52 steps.
-    private var factors4: [Int32] = [], factors8: [Int32] = []
+    var factors4: [Int32] = [], factors8: [Int32] = []
     /// For pictures between two others: how far between them, for each pair, and which one of the first list a number stands for.
-    private var between: [Int32] = []
+    var between: [Int32] = []
 
     // The block that is read.
-    private var x = 0, y = 0, at = 0, hasLeft = false, hasTop = false, hasCorner = false, hasRight = false, leftAt = 0, topAt = 0
+    var x = 0, y = 0, at = 0, hasLeft = false, hasTop = false, hasCorner = false, hasRight = false, leftAt = 0, topAt = 0
     // Its four by four pixels and those around it, eight in a row, from the corner on.
-    private var v = InlineArray<128, V>(repeating: .zero), places = InlineArray<128, Int8>(repeating: -2), isFar = InlineArray<128, UInt8>(repeating: 0)
-    private var change = InlineArray<64, SIMD4<UInt8>>(repeating: .zero), count = InlineArray<64, UInt8>(repeating: 0), direction = InlineArray<64, Int8>(repeating: -1)
-    private var colorCount = InlineArray<64, UInt8>(repeating: 0)
-    private var numbers = InlineArray<512, Int16>(repeating: 0), means = InlineArray<64, Int32>(repeating: 0)
-    private var isMean = InlineArray<32, UInt8>(repeating: 0)
-    private var found = InlineArray<64, UInt8>(repeating: 0), values = InlineArray<64, Int32>(repeating: 0)
-    private var rows = Rows(repeating: .zero), rows2 = Rows(repeating: .zero)
+    var v = InlineArray<128, V>(repeating: .zero), places = InlineArray<128, Int8>(repeating: -2), isFar = InlineArray<128, UInt8>(repeating: 0)
+    var change = InlineArray<64, SIMD4<UInt8>>(repeating: .zero), count = InlineArray<64, UInt8>(repeating: 0), direction = InlineArray<64, Int8>(repeating: -1)
+    var colorCount = InlineArray<64, UInt8>(repeating: 0)
+    var numbers = InlineArray<512, Int16>(repeating: 0), means = InlineArray<64, Int32>(repeating: 0)
+    var isMean = InlineArray<32, UInt8>(repeating: 0)
+    var found = InlineArray<64, UInt8>(repeating: 0), values = InlineArray<64, Int32>(repeating: 0)
+    var rows = Rows(repeating: .zero), rows2 = Rows(repeating: .zero)
     private static let zigzag4: InlineArray<16, UInt8> = InlineArray { H264Matrices.zigzag4[$0] }
-    private let zigzag4: InlineArray<16, UInt8>, zigzag8: InlineArray<64, UInt8>, place8: InlineArray<64, UInt8>, last8: InlineArray<64, UInt8>
+    let zigzag4: InlineArray<16, UInt8>, zigzag8: InlineArray<64, UInt8>, place8: InlineArray<64, UInt8>, last8: InlineArray<64, UInt8>
 
     init(_ f: H264Film) {
         film = f; wide = f.wide; high = f.high
@@ -128,13 +129,19 @@ struct H264Blocks: ~Copyable {
         partNumber = -1
     }
     /// A block is complete. Returns whether another band is.
-    private mutating func settle() -> Bool {
+    mutating func settle() -> Bool {
         if isFresh { rowCounts[y] += 1 }
         guard x == wide - 1 else { return false }
         while rowsDone < high, rowCounts[rowsDone] == wide { rowsDone += 1 }
         // Pixels are guessed from those of the row above as they were before those were smoothed.
         while rowsSmooth < rowsDone - 1 { smooth(rowsSmooth); rowsSmooth += 1 }
         // The last three rows of pixels still change with the next blocks.
+        return show(rowsSmooth * 16 - 3)
+    }
+    /// For who writes a film: all blocks up to those of a row are there. Smooths and shows what can be.
+    mutating func settle(row y: Int) -> Bool {
+        rowsDone = y + 1
+        while rowsSmooth < rowsDone - 1 { smooth(rowsSmooth); rowsSmooth += 1 }
         return show(rowsSmooth * 16 - 3)
     }
     /// Smooths and shows what is left. What is missing is black.
@@ -151,7 +158,7 @@ struct H264Blocks: ~Copyable {
         frame = nil
     }
     /// Gives away the bands that are complete with the first rows of pixels.
-    private mutating func show(_ rows: Int) -> Bool {
+    mutating func show(_ rows: Int) -> Bool {
         let before = bandsOut
         while bandsOut < layout.count, rows >= min((bandsOut + 1) * layout.high, layout.height) {
             let k = bandsOut
@@ -226,7 +233,7 @@ struct H264Blocks: ~Copyable {
         return .done
     }
     /// Reads a block, which is drawn later. Returns false if it is damaged.
-    private mutating func read() -> Bool {
+    mutating func read() -> Bool {
         isMoving = false; toMake = nil
         if isArithmetic {
             begin()
@@ -243,9 +250,9 @@ struct H264Blocks: ~Copyable {
         return block(part!) && !bits.isShort
     }
     /// Whether nothing follows the block that was read.
-    private mutating func isLast() -> Bool { isArithmetic ? reader.isEnd() || reader.isShort : skips <= 0 && !bits.hasMore }
+    mutating func isLast() -> Bool { isArithmetic ? reader.isEnd() || reader.isShort : skips <= 0 && !bits.hasMore }
     /// The first band of another picture that the block needs and that isn't there yet.
-    private mutating func missing() -> (Frame, Int)? {
+    mutating func missing() -> (Frame, Int)? {
         let isOne = flags[at] & 16 != 0
         for l in 0..<(isTwo ? 2 : 1) {
             for i in stride(from: 0, to: isOne ? 1 : 16, by: 1) {
@@ -260,9 +267,9 @@ struct H264Blocks: ~Copyable {
         }
         return nil
     }
-    private mutating func advance() -> Bool { at += 1; x += 1; if x == wide { x = 0; y += 1 }; return y < high }
+    mutating func advance() -> Bool { at += 1; x += 1; if x == wide { x = 0; y += 1 }; return y < high }
 
-    private mutating func setFactors(_ m: H264Matrices) {
+    mutating func setFactors(_ m: H264Matrices) {
         let four: [[Int]] = [[10, 16, 13], [11, 18, 14], [13, 20, 16], [14, 23, 18], [16, 25, 20], [18, 29, 23]]
         let eight: [[Int]] = [[20, 18, 32, 19, 25, 24], [22, 19, 35, 21, 28, 26], [26, 23, 42, 24, 33, 31], [28, 25, 45, 26, 35, 33], [32, 28, 51, 30, 40, 38], [36, 32, 58, 34, 46, 43]]
         factors4 = []; factors8 = []
@@ -276,7 +283,7 @@ struct H264Blocks: ~Copyable {
         } } }
     }
     /// How far this picture is between each pair of others, in parts of 256.
-    private mutating func setBetween() {
+    mutating func setBetween() {
         between = []
         for a in lists[0] {
             for b in lists[1] {
@@ -289,7 +296,7 @@ struct H264Blocks: ~Copyable {
     // MARK: - A block
 
     /// Looks at what is around the next block.
-    private mutating func begin() {
+    mutating func begin() {
         parts[at] = partNumber
         leftAt = at - 1; topAt = at - wide
         hasLeft = x > 0 && parts[leftAt] == partNumber
@@ -313,14 +320,14 @@ struct H264Blocks: ~Copyable {
             }
         }
     }
-    private mutating func keepCounts() {
+    mutating func keepCounts() {
         let row = wide * 4, first = y * 4 * row + x * 4
         for j in 0..<4 { for i in 0..<4 { counts[first + j * row + i] = count[cell(i, j) & 63] } }
         let colorRow = wide * 2, colorFirst = y * 2 * colorRow + x * 2, plane = wide * high * 4
         for c in 0..<2 { for j in 0..<2 { for i in 0..<2 { colorCounts[c * plane + colorFirst + j * colorRow + i] = colorCount[(c * 32 + cell(i, j)) & 63] } } }
     }
     /// Looks at how what is around it has moved.
-    private mutating func beginMotion() {
+    mutating func beginMotion() {
         let row = wide &* 4, first = y &* 4 &* row &+ x &* 4, half = wide &* 2, corner = y &* 2 &* half &+ x &* 2
         do {
             let vectors = motion.vectors.span, all = motion.places.span
@@ -352,7 +359,7 @@ struct H264Blocks: ~Copyable {
             change[cell(-1, i) & 63] = hasLeft ? changes[first &+ i &* row &- 1] : .zero
         }
     }
-    private mutating func keepMotion() {
+    mutating func keepMotion() {
         let row = wide &* 4, first = y &* 4 &* row &+ x &* 4, half = wide &* 2, corner = y &* 2 &* half &+ x &* 2
         for l in 0..<(isTwo ? 2 : 1) {
             let k = l &<< 6, vs = l &* wide &* high &* 16 &+ first, ps = l &* wide &* high &* 4 &+ corner
@@ -373,7 +380,7 @@ struct H264Blocks: ~Copyable {
         if isArithmetic { var m = changes.mutableSpan; for i in 0..<16 { m[first &+ (i &>> 2) &* row &+ i & 3] = change[cell(i & 3, i &>> 2) & 63] } }
     }
     /// A block that isn't made from other pictures has no motion.
-    private mutating func keepNoMotion() {
+    mutating func keepNoMotion() {
         if part!.kind == .whole { return }
         let row = wide * 4, first = y * 4 * row + x * 4
         for j in 0..<4 { for i in 0..<4 { changes[first + j * row + i] = .zero } }
@@ -381,26 +388,29 @@ struct H264Blocks: ~Copyable {
 
     // MARK: - What there is to read
 
-    private mutating func isSkipped() -> Bool {
+    mutating func isSkipped() -> Bool {
         let c = (hasLeft && kinds[leftAt] != .skipped ? 1 : 0) + (hasTop && kinds[topAt] != .skipped ? 1 : 0)
         return reader.bit((isTwo ? 24 : 11) + c) == 1
     }
     /// A block of which nothing is said is where it is expected to be.
-    private mutating func skip() {
+    mutating func skip() {
         kinds[at] = .skipped; scales[at] = UInt8(scale)
         beginMotion()
         for i in 0..<64 { change[i] = .zero }
         if isTwo { directs[at] = 15; direct(15) } else {
-            let a = cell(-1, 0), b = cell(0, -1)
-            let isStill = !hasLeft || !hasTop || places[a & 127] == 0 && v[a & 127] == .zero || places[b & 127] == 0 && v[b & 127] == .zero
-            let m = isStill ? .zero : guess(0, 0, 0, 0, 4, 0)
-            fill(0, 0, 0, 4, 4, m, 0)
+            fill(0, 0, 0, 4, 4, usualMotion(), 0)
             flags[at] = 16
         }
         keepMotion(); keepCounts()
         isMoving = true
     }
-    private mutating func block(_ p: H264Part) -> Bool {
+    /// How a block has moved of which nothing is said.
+    mutating func usualMotion() -> V {
+        let a = cell(-1, 0), b = cell(0, -1)
+        let isStill = !hasLeft || !hasTop || places[a & 127] == 0 && v[a & 127] == .zero || places[b & 127] == 0 && v[b & 127] == .zero
+        return isStill ? .zero : guess(0, 0, 0, 0, 4, 0)
+    }
+    mutating func block(_ p: H264Part) -> Bool {
         var kind = 0
         if isArithmetic { kind = readKind(p.kind) } else { kind = bits.number(); if p.kind == .one { kind = kind < 5 ? kind : kind + 95 } else if p.kind == .two { kind = kind < 23 ? kind : kind + 77 } else { kind += 100 } }
         if kind == 125 { return plain() }
@@ -434,7 +444,7 @@ struct H264Blocks: ~Copyable {
         if parts & 15 != 0, look!.hasEights, canHaveEights { hasEights = readEights() }
         return rest(parts, -1, hasEights)
     }
-    private mutating func forgetMotion() {
+    mutating func forgetMotion() {
         // Whoever comes later must see that there is none.
         let half = wide * 2, corner = y * 2 * half + x * 2
         for l in 0..<(isTwo ? 2 : 1) { let ps = l * wide * high * 4 + corner; for j in 0..<2 { for i in 0..<2 { motion.places[ps + j * half + i] = -1; motion.pictures[ps + j * half + i] = -1 } } }
@@ -442,7 +452,7 @@ struct H264Blocks: ~Copyable {
         for l in 0..<(isTwo ? 2 : 1) { for j in 0..<4 { for i in 0..<4 { motion.vectors[l * wide * high * 16 + first + j * row + i] = .zero } } }
     }
 
-    private mutating func readKind(_ k: PartKind) -> Int {
+    mutating func readKind(_ k: PartKind) -> Int {
         @inline(__always) func whole(_ base: Int, _ isAlone: Bool) -> Int {
             // `isAlone`: in pictures that aren't made from others, each question is counted on its own.
             if reader.isEnd() { return 125 }
@@ -473,13 +483,13 @@ struct H264Blocks: ~Copyable {
             return (v << 1 | reader.bit(32)) - 4
         }
     }
-    private mutating func readEights() -> Bool {
+    mutating func readEights() -> Bool {
         let is8 = isArithmetic ? reader.bit(399 + (hasLeft ? Int(flags[leftAt] >> 3 & 1) : 0) + (hasTop ? Int(flags[topAt] >> 3 & 1) : 0)) == 1 : bits.flag()
         if is8 { flags[at] |= 8 }
         return is8
     }
-    /// The direction in which each small block is guessed. It is expected to be like those around it.
-    private mutating func readDirections(_ hasEights: Bool) {
+    /// Looks at the directions in which small blocks around this one are guessed.
+    mutating func beginDirections() {
         let row = wide * 4, first = y * 4 * row + x * 4, isAlone = look!.isIntraAlone
         @inline(__always) func isThere(_ has: Bool, _ k: BlockKind) -> Bool { has && (k.isIntra || !isAlone) }
         let left = hasLeft && isThere(true, kinds[leftAt]), top = hasTop && isThere(true, kinds[topAt])
@@ -487,24 +497,33 @@ struct H264Blocks: ~Copyable {
             direction[cell(i, -1) & 63] = !top ? -1 : kinds[topAt] == .small || kinds[topAt] == .middle ? directions[first - row + i] : 2
             direction[cell(-1, i) & 63] = !left ? -1 : kinds[leftAt] == .small || kinds[leftAt] == .middle ? directions[first + i * row - 1] : 2
         }
+    }
+    /// The direction that is expected for a small block: one like those around it.
+    @inline(__always) mutating func usualDirection(_ i: Int, _ j: Int) -> Int { let d = min(direction[cell(i - 1, j) & 63], direction[cell(i, j - 1) & 63]); return d < 0 ? 2 : Int(d) }
+    mutating func keepDirections() {
+        let row = wide * 4, first = y * 4 * row + x * 4
+        for j in 0..<4 { for i in 0..<4 { directions[first + j * row + i] = direction[cell(i, j) & 63] } }
+    }
+    /// The direction in which each small block is guessed.
+    mutating func readDirections(_ hasEights: Bool) {
+        beginDirections()
         for k in stride(from: 0, to: 16, by: hasEights ? 4 : 1) {
-            let i = k & 1 | k >> 1 & 2, j = k >> 1 & 1 | k >> 2 & 2, a = direction[cell(i - 1, j) & 63], b = direction[cell(i, j - 1) & 63]
-            let usual = min(a, b) < 0 ? 2 : Int(min(a, b))
+            let i = k & 1 | k >> 1 & 2, j = k >> 1 & 1 | k >> 2 & 2, usual = usualDirection(i, j)
             var d = usual
             if isArithmetic {
                 if reader.bit(68) == 0 { d = reader.bit(69); d |= reader.bit(69) << 1; d |= reader.bit(69) << 2; if d >= usual { d += 1 } }
             } else if !bits.flag() { d = bits.take(3); if d >= usual { d += 1 } }
             for q in 0..<(hasEights ? 2 : 1) { for p in 0..<(hasEights ? 2 : 1) { direction[cell(i + p, j + q) & 63] = Int8(d) } }
         }
-        for j in 0..<4 { for i in 0..<4 { directions[first + j * row + i] = direction[cell(i, j) & 63] } }
+        keepDirections()
     }
-    private mutating func readColorKind() -> Int {
+    mutating func readColorKind() -> Int {
         guard isArithmetic else { return bits.number() }
         let c = (hasLeft && colorKinds[leftAt] != 0 ? 1 : 0) + (hasTop && colorKinds[topAt] != 0 ? 1 : 0)
         return reader.bit(64 + c) == 0 ? 0 : reader.bit(67) == 0 ? 1 : reader.bit(67) == 0 ? 2 : 3
     }
     /// Which quarters have numbers, and above them, whether colours have.
-    private mutating func readParts(isIntra: Bool) -> Int {
+    mutating func readParts(isIntra: Bool) -> Int {
         guard isArithmetic else {
             let k = bits.number()
             if film.colorKind == 0 {
@@ -536,7 +555,7 @@ struct H264Blocks: ~Copyable {
     }
     /// Where a piece is expected to have come from: like most of those around it.
     /// - Parameter shape: 1 for the upper or lower half of a block, 2 for the left or right one.
-    private mutating func guess(_ l: Int, _ place: Int8, _ i: Int, _ j: Int, _ w: Int, _ shape: Int) -> V {
+    mutating func guess(_ l: Int, _ place: Int8, _ i: Int, _ j: Int, _ w: Int, _ shape: Int) -> V {
         let k = l << 6, a = (k + cell(i - 1, j)) & 127, b = (k + cell(i, j - 1)) & 127
         var c = (k + cell(i + w, j - 1)) & 127
         if j == 0 ? places[c] == -2 : !isDone(i + w, j - 1, before: i, j) { c = (k + cell(i - 1, j - 1)) & 127 }
@@ -550,10 +569,10 @@ struct H264Blocks: ~Copyable {
         @inline(__always) func middle(_ a: Int16, _ b: Int16, _ c: Int16) -> Int16 { max(min(a, b), min(max(a, b), c)) }
         return V(middle(p.x, q.x, r.x), middle(p.y, q.y, r.y))
     }
-    private mutating func fill(_ l: Int, _ i: Int, _ j: Int, _ w: Int, _ h: Int, _ m: V, _ place: Int8) {
+    mutating func fill(_ l: Int, _ i: Int, _ j: Int, _ w: Int, _ h: Int, _ m: V, _ place: Int8) {
         for r in j..<j + h { for q in i..<i + w { let c = (l << 6 + cell(q, r)) & 127; v[c] = m; places[c] = place } }
     }
-    private mutating func readPlace(_ l: Int, _ i: Int, _ j: Int) -> Int8? {
+    mutating func readPlace(_ l: Int, _ i: Int, _ j: Int) -> Int8? {
         let n = part!.counts[l]
         if n == 1 { return 0 }
         guard isArithmetic else { let r = n == 2 ? bits.take(1) ^ 1 : bits.number(); return r < n && r < lists[l].count ? Int8(r) : nil }
@@ -561,9 +580,9 @@ struct H264Blocks: ~Copyable {
         while reader.bit(54 + c) == 1 { r += 1; c = c >> 2 + 4; if r >= 32 { return nil } }
         return r < n && r < lists[l].count ? Int8(r) : nil
     }
-    private mutating func setFar(_ l: Int, _ i: Int, _ j: Int, _ w: Int, _ h: Int, _ v: Bool) { for r in j..<j + h { for q in i..<i + w { isFar[(l << 6 + cell(q, r)) & 127] = v ? 1 : 0 } } }
+    mutating func setFar(_ l: Int, _ i: Int, _ j: Int, _ w: Int, _ h: Int, _ v: Bool) { for r in j..<j + h { for q in i..<i + w { isFar[(l << 6 + cell(q, r)) & 127] = v ? 1 : 0 } } }
     /// How the motion of a piece differs from what was expected.
-    private mutating func readChange(_ l: Int, _ i: Int, _ j: Int, _ w: Int, _ h: Int) -> V {
+    mutating func readChange(_ l: Int, _ i: Int, _ j: Int, _ w: Int, _ h: Int) -> V {
         guard isArithmetic else { let a = bits.signedNumber(), b = bits.signedNumber(); return V(Int16(truncatingIfNeeded: a), Int16(truncatingIfNeeded: b)) }
         let a = change[cell(i - 1, j) & 63], b = change[cell(i, j - 1) & 63]
         var m = V.zero, size = SIMD2<UInt8>.zero
@@ -584,7 +603,7 @@ struct H264Blocks: ~Copyable {
         return m
     }
     /// One piece of 16 by 16, or two halves.
-    private mutating func largeBlocks(_ kind: Int) -> Bool {
+    mutating func largeBlocks(_ kind: Int) -> Bool {
         // 1 for the first list, 2 for the second, 3 for both, for each half, and below how it is cut.
         let table: InlineArray<22, UInt8> = [0, 0x50, 0xA0, 0xF0, 0x51, 0x52, 0xA1, 0xA2, 0x91, 0x92, 0x61, 0x62, 0xD1, 0xD2, 0xE1, 0xE2, 0x71, 0x72, 0xB1, 0xB2, 0xF1, 0xF2]
         let e = isTwo ? Int(table[kind]) : [0x50, 0x51, 0x52][kind], shape = e & 15, n = shape == 0 ? 1 : 2, w = shape == 2 ? 2 : 4, h = shape == 1 ? 2 : 4
@@ -608,7 +627,7 @@ struct H264Blocks: ~Copyable {
         return true
     }
     /// Four quarters, each of which can be cut again.
-    private mutating func quarterBlocks(_ isFirst: Bool, _ canHaveEights: inout Bool) -> Bool {
+    mutating func quarterBlocks(_ isFirst: Bool, _ canHaveEights: inout Bool) -> Bool {
         var shapes = InlineArray<4, Int>(repeating: 0), uses = InlineArray<4, Int>(repeating: 1), found = InlineArray<8, Int8>(repeating: -1)
         for q in 0..<4 {
             var k = 0
@@ -658,7 +677,7 @@ struct H264Blocks: ~Copyable {
     }
     /// The motion of quarters that is found without reading any.
     /// - Parameter quarters: A bit for each.
-    private mutating func direct(_ quarters: Int) {
+    mutating func direct(_ quarters: Int) {
         guard let other = lists[1].first, !lists[0].isEmpty else { for l in 0..<2 { for q in 0..<4 where quarters >> q & 1 == 1 { fill(l, (q & 1) * 2, (q >> 1) * 2, 2, 2, .zero, -1) } }; return }
         let isCoarse = film.isDirectCoarse, n = isCoarse ? 1 : 2, w = 3 - n, row = wide &* 4
         let k = other.frame.layout.band(y * 16), first = k * layout.high / 16, motion = other.frame.band(k).motion, vectors = motion.vectors.span, places = motion.places.span
@@ -716,7 +735,7 @@ struct H264Blocks: ~Copyable {
     // MARK: - Numbers
 
     /// Reads the numbers of a block and makes its pixels.
-    private mutating func rest(_ parts: Int, _ whole: Int, _ hasEights: Bool) -> Bool {
+    mutating func rest(_ parts: Int, _ whole: Int, _ hasEights: Bool) -> Bool {
         quarters[at] = UInt8(parts)
         if parts != 0 || whole >= 0 {
             var d = 0
@@ -735,9 +754,9 @@ struct H264Blocks: ~Copyable {
         isMoving = !kinds[at].isIntra; toMake = (parts, whole, hasEights)
         return true
     }
-    private mutating func colorScale(_ c: Int) -> Int { Int(H264Tables.colorScale[min(max(scale + look!.colorOffsets[c], 0), 51)]) }
+    mutating func colorScale(_ c: Int) -> Int { Int(H264Tables.colorScale[min(max(scale + look!.colorOffsets[c], 0), 51)]) }
 
-    private mutating func readNumbers(_ parts: Int, _ isWhole: Bool, _ hasEights: Bool) -> Bool {
+    mutating func readNumbers(_ parts: Int, _ isWhole: Bool, _ hasEights: Bool) -> Bool {
         let isIntra = kinds[at].isIntra
         var isNumbered: UInt16 = 0
         for i in 0..<32 { isMean[i] = 0 }
@@ -787,13 +806,7 @@ struct H264Blocks: ~Copyable {
                 let missing = isIntra ? 1 : 0, f = UInt8(2 << c)
                 if reader.bit(97 + (hasLeft ? flags[leftAt] & f != 0 ? 1 : 0 : missing) + 2 * (hasTop ? flags[topAt] & f != 0 ? 1 : 0 : missing)) == 1 { flags[at] |= f; n = arithmetic(3, 16 + c * 4, 4, 0, 0) }
             } else { n = plainNumbers(-1, 4, 16 + c * 4, 0, 0, 1); if n < 0 { return false } }
-            if n > 0 {
-                let k = 16 + c * 4, a = means[k], b = means[k + 1], d = means[k + 2], e = means[k + 3]
-                let f = factors4[((isIntra ? 1 : 4) + c) * 52 * 16 + colorScale(c) * 16]
-                means[k] = ((a &+ b &+ d &+ e) &* f) &>> 5; means[k + 1] = ((a &- b &+ d &- e) &* f) &>> 5
-                means[k + 2] = ((a &+ b &- d &- e) &* f) &>> 5; means[k + 3] = ((a &- b &- d &+ e) &* f) &>> 5
-                for i in 0..<4 { numbers[(256 + c * 64 + i * 16) & 511] = Int16(truncatingIfNeeded: means[k + i]); isMean[16 + c * 4 + i] = 1; means[k + i] = 0 }
-            }
+            if n > 0 { spreadColor(c, isIntra) }
         }
         if parts >> 5 != 0 {
             for c in 0..<2 {
@@ -813,8 +826,16 @@ struct H264Blocks: ~Copyable {
         }
         return !isArithmetic || !reader.isShort
     }
-    /// The means of 16 small blocks were made into frequencies once more.
-    private mutating func spread(_ scale: Int) {
+    /// The means of the four small blocks of a colour were made into frequencies once more.
+    mutating func spreadColor(_ c: Int, _ isIntra: Bool) {
+        let k = 16 + c * 4, a = means[k], b = means[k + 1], d = means[k + 2], e = means[k + 3]
+        let f = factors4[((isIntra ? 1 : 4) + c) * 52 * 16 + colorScale(c) * 16]
+        means[k] = ((a &+ b &+ d &+ e) &* f) &>> 5; means[k + 1] = ((a &- b &+ d &- e) &* f) &>> 5
+        means[k + 2] = ((a &+ b &- d &- e) &* f) &>> 5; means[k + 3] = ((a &- b &- d &+ e) &* f) &>> 5
+        for i in 0..<4 { numbers[(256 + c * 64 + i * 16) & 511] = Int16(truncatingIfNeeded: means[k + i]); isMean[16 + c * 4 + i] = 1; means[k + i] = 0 }
+    }
+    /// The same for those of 16 small blocks.
+    mutating func spread(_ scale: Int) {
         let f = factors4[scale * 16]
         for i in 0..<4 {
             let a = means[i * 4], b = means[i * 4 + 1], c = means[i * 4 + 2], d = means[i * 4 + 3]
@@ -831,12 +852,12 @@ struct H264Blocks: ~Copyable {
         for i in 0..<16 { means[i] = 0 }
     }
     /// How many numbers a small block is expected to have.
-    private mutating func expected(_ i: Int, _ j: Int) -> Int {
+    mutating func expected(_ i: Int, _ j: Int) -> Int {
         let l = Int(count[cell(i - 1, j) & 63]), t = Int(count[cell(i, j - 1) & 63])
         return l < 64 && t < 64 ? (l + t + 1) >> 1 : l < 64 ? l : t < 64 ? t : 0
     }
     /// Puts a number where it belongs: as it is, or multiplied, in 4 by 4 or 8 by 8.
-    @inline(__always) private mutating func put(_ v: Int32, _ i: Int, _ base: Int, _ factors: Int, _ mode: Int) {
+    @inline(__always) mutating func put(_ v: Int32, _ i: Int, _ base: Int, _ factors: Int, _ mode: Int) {
         switch mode {
         case 0: means[(base &+ (base < 16 ? Int(zigzag4[i & 15]) : i)) & 63] = v
         case 1: let k = Int(zigzag4[i & 15]); numbers[(base &+ k) & 511] = Int16(truncatingIfNeeded: (v &* factors4[factors &+ k] &+ 8) &>> 4)
@@ -844,7 +865,7 @@ struct H264Blocks: ~Copyable {
         }
     }
     /// The numbers of a small block, of one of six kinds.
-    private mutating func arithmetic(_ kind: Int, _ base: Int, _ n: Int, _ factors: Int, _ mode: Int) -> Int {
+    mutating func arithmetic(_ kind: Int, _ base: Int, _ n: Int, _ factors: Int, _ mode: Int) -> Int {
         let place = [105, 120, 134, 149, 152, 402][kind], last = [166, 181, 195, 210, 213, 417][kind], size = [227, 237, 247, 257, 266, 426][kind]
         let most = kind == 3 ? 3 : 4, first = n == 15 ? 1 : 0, k: Int
         if kind == 5 {
@@ -859,7 +880,7 @@ struct H264Blocks: ~Copyable {
     /// - Parameters:
     ///   - near: How many numbers are expected, or -1 for the means of colours.
     ///   - base: Where they are, and above that, which of four parts of 8 by 8 pixels these are.
-    private mutating func plainNumbers(_ near: Int, _ n: Int, _ base: Int, _ factors: Int, _ mode: Int, _ step: Int) -> Int {
+    mutating func plainNumbers(_ near: Int, _ n: Int, _ base: Int, _ factors: Int, _ mode: Int, _ step: Int) -> Int {
         let shift = base >> 12, base = base & 4095
         let kind = near < 0 ? 4 : near < 2 ? 0 : near < 4 ? 1 : near < 8 ? 2 : 3
         let code = PlainCodes.shared.counts[kind].next(&bits)
@@ -905,7 +926,7 @@ struct H264Blocks: ~Copyable {
     // MARK: - Pixels
 
     /// A block that is written down pixel by pixel.
-    private mutating func plain() -> Bool {
+    mutating func plain() -> Bool {
         kinds[at] = .plain
         var i = 0
         if isArithmetic { i = reader.byte } else { bits.align(); i = bits.position / 8 }
@@ -924,7 +945,7 @@ struct H264Blocks: ~Copyable {
     }
 
     /// Takes the pixels from where they were in other pictures.
-    private mutating func move() {
+    mutating func move() {
         if flags[at] & 16 != 0 { return piece(0, 0, 4, 4) }
         for q in 0..<4 {
             let i = (q & 1) * 2, j = (q >> 1) * 2
@@ -933,7 +954,7 @@ struct H264Blocks: ~Copyable {
             if isOne { piece(i, j, 2, 2) } else { for k in 0..<4 { piece(i + k & 1, j + k >> 1, 1, 1) } }
         }
     }
-    private mutating func piece(_ i: Int, _ j: Int, _ w: Int, _ h: Int) {
+    mutating func piece(_ i: Int, _ j: Int, _ w: Int, _ h: Int) {
         let a = places[cell(i, j) & 127], b = isTwo ? places[(64 + cell(i, j)) & 127] : -1, m = v[cell(i, j) & 127], o = v[(64 + cell(i, j)) & 127]
         let px = x * 16 + i * 4, py = y * 16 + j * 4
         guard a >= 0 || b >= 0, a < lists[0].count, b < lists[1].count else {
@@ -959,7 +980,7 @@ struct H264Blocks: ~Copyable {
         }
     }
     /// Where a piece comes from: in which band of a picture in the lists, and where in that.
-    private mutating func place(_ n: Int, _ c: Int, _ px: Int, _ py: Int, _ m: V, _ h: Int) -> (band: Int, at: Int) {
+    mutating func place(_ n: Int, _ c: Int, _ px: Int, _ py: Int, _ m: V, _ h: Int) -> (band: Int, at: Int) {
         // Farther outside than this, all pixels are the same.
         let l = layout, x: Int, y: Int, k: Int
         if c == 0 { x = min(max(px &+ Int(m.x) &>> 2, -20), l.width &+ 3); y = min(max(py &+ Int(m.y) &>> 2, -20), l.height &+ 3); k = l.band(y &+ h &+ 2) }
@@ -979,8 +1000,15 @@ struct H264Blocks: ~Copyable {
     /// The same for whole blocks, of which the last kind is a slope.
     @inline(__always) private static func wholeWay(_ k: Int, _ left: Bool, _ top: Bool, _ corner: Bool) -> Int { k == 3 ? left && top && corner ? 3 : 2 : way(k, left, top, corner) }
 
+    /// What there is around a block that it can be guessed from.
+    struct Around { var left: Bool, top: Bool, corner: Bool, right: Bool }
+    /// The same for a small one in it.
+    @inline(__always) func around(_ i: Int, _ j: Int, _ a: Around) -> Around {
+        Around(left: i > 0 || a.left, top: j > 0 || a.top, corner: i > 0 && j > 0 || i > 0 && a.top || j > 0 && a.left || i + j == 0 && a.corner,
+               right: j == 0 ? i < 3 ? a.top : a.right : isDone(i + 1, j - 1, before: i, j))
+    }
     /// Guesses pixels from around the block, if it needs that, and adds what was read.
-    private mutating func make(_ parts: Int, _ whole: Int, _ hasEights: Bool) {
+    mutating func make(_ parts: Int, _ whole: Int, _ hasEights: Bool) {
         let p = layout.start + y * 16 * layout.stride + x * 16, s = layout.stride, kind = kinds[at]
         // Blocks that were made from other pictures can be out of bounds for those that weren't.
         let isAlone = look!.isIntraAlone && kind.isIntra
@@ -1000,9 +1028,8 @@ struct H264Blocks: ~Copyable {
             for k in 0..<16 {
                 let i = k & 1 | k >> 1 & 2, j = k >> 1 & 1 | k >> 2 & 2, a = p + j * 4 * s + i * 4
                 if kind == .small {
-                    let isRight = j == 0 ? i < 3 ? top : right : isDone(i + 1, j - 1, before: i, j)
-                    let l = i > 0 || left, t = j > 0 || top, c = i > 0 && j > 0 || i > 0 && top || j > 0 && left || i + j == 0 && corner
-                    Blocks.small(&planes.y, a, s, 4, Self.way(Int(direction[cell(i, j) & 63]), l, t, c), l, t, c, isRight)
+                    let o = around(i, j, Around(left: left, top: top, corner: corner, right: right))
+                    Blocks.small(&planes.y, a, s, 4, Self.way(Int(direction[cell(i, j) & 63]), o.left, o.top, o.corner), o.left, o.top, o.corner, o.right)
                 }
                 if numbered[at] >> UInt16(i + j * 4) & 1 != 0 { Blocks.add4(&numbers, k * 16, &planes.y, a, s) }
                 else if isMean[k] == 1 { let v = Int(numbers[(k * 16) & 511]); numbers[(k * 16) & 511] = 0; if v != 0 { Blocks.addFlat(v, &planes.y, a, s, 4) } }

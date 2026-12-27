@@ -118,7 +118,7 @@ struct AACDecoder: ~Copyable {
     private static let scales: [Float] = (0..<256).map { Float(twoToThe(quarters: $0 - 160)) }
     private static let powers: [Float] = (0..<8192).map { Float(powerOf43(Double($0))) }
     /// Rising halves of windows: a sine, and one that Kaiser and Bessel are to thank for, for long and short blocks.
-    private static let windows: [[Float]] = {
+    static let windows: [[Float]] = {
         func bessel(_ x: Double) -> Double { var s = 1.0, t = 1.0, k = 1.0; while t > 1e-13 * s { t *= (x / 2 / k) * (x / 2 / k); s += t; k += 1 }; return s }
         func bent(_ n: Int, _ alpha: Double) -> [Float] {
             let w = (0...n).map { i -> Double in let r = 2 * Double(i) / Double(n) - 1; return bessel(.pi * alpha * (1 - r * r).squareRoot()) }, all = w.reduce(0, +)

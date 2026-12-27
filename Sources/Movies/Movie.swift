@@ -13,6 +13,9 @@ public struct MovieSample: Sendable, Equatable {
     public var duration: Int
     /// Whether it can be decoded without those before it.
     public var isKey: Bool
+    public init(offset: Int, size: Int, time: Int, shown: Int, duration: Int, isKey: Bool) {
+        self.offset = offset; self.size = size; self.time = time; self.shown = shown; self.duration = duration; self.isKey = isKey
+    }
 }
 
 public struct MovieTrack: Sendable {
@@ -36,6 +39,7 @@ public struct MovieTrack: Sendable {
     public var cut = 0
     /// In the order in which they are decoded.
     public var samples: [MovieSample] = []
+    public init() {}
 
     public var duration: Double {
         guard scale > 0 else { return 0 }
@@ -159,7 +163,7 @@ extension MovieTrack {
                 let l = isLong ? f.take(8) : f.take(4), at = isLong ? f.signed(8) : f.signed(4)
                 f.skip(4)
                 if at == -1 { delay += Double(l) / Double(max(movieScale, 1)) }
-                if at >= 0 { start = at; length = l > 0 ? l * max(scale, 1) / movieScale : nil; break }
+                if at >= 0 { start = at; length = l > 0 ? (l * max(scale, 1) + movieScale / 2) / movieScale : nil; break }
             }
         }
         if let s = stbl["stsd"], let first = s.boxes(d, skip: 8).first { codec = first.name; readKind(d, first) }

@@ -2,6 +2,7 @@
 // Sound that is made smaller without losing anything.
 
 import MediaBits
+import SIMDKit
 
 struct FLACSettings: Sendable, Equatable {
     let rate: Int, channels: Int, bits: Int

@@ -66,7 +66,7 @@ public struct FilmReader: ~Copyable {
     ///   - ahead: How many pictures can be waiting to be taken.
     ///   - body: Returns whether it wants more.
     public mutating func forEach(workers: Int = 8, ahead: Int? = nil, _ body: (Picture) async throws -> Bool) async throws {
-        let queue = FilmQueue(), most = ahead ?? workers + 2
+        let queue = WorkQueue<FilmJob>(), most = ahead ?? workers + 2
         try await withThrowingDiscardingTaskGroup { group in
             for _ in 0..<max(workers, 1) {
                 group.addTask {

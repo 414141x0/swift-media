@@ -1,6 +1,6 @@
 # swift-media
 
-Sound, films and the photos that phones take, decoded on the processor. Written from scratch in memory-safe Swift, works in Embedded Swift, and depends on nothing but [swift-simd](https://github.com/414141x0/swift-simd) and [swift-parallel](https://github.com/414141x0/swift-parallel), which are as small as they sound.
+Sound, films and the photos that phones take, read and written on the processor. Written from scratch in memory-safe Swift, works in Embedded Swift, and depends on nothing but [swift-simd](https://github.com/414141x0/swift-simd) and [swift-parallel](https://github.com/414141x0/swift-parallel), which are as small as they sound.
 
 ```swift
 import Film
@@ -28,11 +28,31 @@ let photo = try Still(bytes)
 let pixels = try await photo.concurrentPixels()    // Upright, with how opaque each pixel is
 ```
 
+Writing is as short:
+
+```swift
+var film = FilmWriter(width: 1920, height: 1080)
+film.quality = 0.6                                 // Or film.bitsPerSecond = 8_000_000
+let (pictures, frames) = try await film.write { i in
+    i < 300 ? FilmPicture(pixels: draw(i), width: 1920, height: 1080) : nil
+}
+let (sound, packets) = await samples.track(.aac(bitsPerSecond: 192_000))
+
+var movie = MovieWriter()
+movie.titles = [("©nam", "Holidays")]
+movie.add(pictures, from: frames)
+movie.add(sound, from: packets)
+let file = movie.file()                            // An MP4 file that can be played while it is loaded
+
+samples.flac(.int24); samples.wav(.float32)        // Sound of its own
+await samples.m4a(.aac(bitsPerSecond: 128_000))
+```
+
 | Module | |
 |---|---|
-| `Sound` | MP3 and its older layers, AAC (LC), FLAC, Apple Lossless, Opus, Vorbis, and sound that isn't compressed in WAV, RF64, AIFF, AIFF-C, AU, CAF and Ogg. `SoundReader` reads piece by piece into memory of yours, for playing. `Stretcher` plays it faster or slower, with voices as high as they were |
-| `Film` | H.264 and H.265 in MP4 and MOV files or on their own, VP8, VP9 and AV1 in WebM, Matroska and MP4 files, and HEIC and AVIF pictures. `Picture.forEachPart` and `Picture.mix` hand over the numbers of a picture as they are, and what makes colours of them, for a GPU |
-| `Movies` | What is in MP4, MOV, M4A, HEIF, WebM and Matroska files: tracks, samples, titles, covers, captions, items and their properties |
+| `Sound` | MP3 and its older layers, AAC (LC), FLAC, Apple Lossless, Opus, Vorbis, and sound that isn't compressed in WAV, RF64, AIFF, AIFF-C, AU, CAF and Ogg. `SoundReader` reads piece by piece into memory of yours, for playing. `Stretcher` plays it faster or slower, with voices as high as they were. Writes AAC, FLAC and WAV |
+| `Film` | H.264 and H.265 in MP4 and MOV files or on their own, VP8, VP9 and AV1 in WebM, Matroska and MP4 files, and HEIC and AVIF pictures. `Picture.forEachPart` and `Picture.mix` hand over the numbers of a picture as they are, and what makes colours of them, for a GPU. Writes H.264 |
+| `Movies` | What is in MP4, MOV, M4A, HEIF, WebM and Matroska files: tracks, samples, titles, covers, captions, items and their properties. Writes MP4 with tracks of any kind, also those of another film as they are |
 
 ## How right it is
 
@@ -65,13 +85,23 @@ On an M4 Pro with 12 cores:
 
 Many pictures of a film are made at once. Each follows the ones it is made from as closely as its blocks allow, and gives away what is done in bands of 64 rows, which nobody changes any more. So nothing is shared that could change, and the result is the same on any number of cores, for damaged films too.
 
+### Writing
+
+| | swift-media | Others |
+|---|---|---|
+| 1920 by 1080, H.264, quality 0.6 | 107 pictures a second on one core, 330 on all; 515 kB for 4 seconds, 39.8 dB | x264 superfast, in assembly: 842 kB for 39.4 dB; veryfast: 678 kB for 39.0 dB, at 810 to 1000 a second |
+| 12 minutes of AAC, 128 kbit/s | 0.21 s | AudioToolbox: 3.7 s; FFmpeg: 6.6 s |
+| 12 minutes of FLAC | 1.27 s on one core, 0.40 s on all, 64.5 MB | flac: 1.0 s |
+
+That is one clip and a few pieces of music. With much detail x264 veryfast needs about half of the bits, since it also has pictures between two others, which ours hasn't yet. FLAC files are between 1.2 % smaller and 0.2 % larger than those of flac's usual setting. Sound in AAC has the same amount of noise everywhere against what is heard, by a simple model of the ear. For three pieces of music at 128 kbit/s, 13 to 17 % of it is above what that model lets pass, against 21 to 33 % with the other two. For sharp clicks in faint hiss it is the other way round, 63 against 30 and 57 %. Nobody has compared them by listening.
+
 ## What is missing
 
-Interlaced H.264, more than 8 bits in H.264 or 10 in H.265, colours for every pixel or every other one, VP9 with colours for every pixel or every other one, AV1 and AVIF with colours for every pixel or every other one, the upper half of HE-AAC, and all writing but of WAV files.
+Interlaced H.264, more than 8 bits in H.264 or 10 in H.265, colours for every pixel or every other one, VP9 with colours for every pixel or every other one, AV1 and AVIF with colours for every pixel or every other one, the upper half of HE-AAC, pictures between two others in films that are written, and writing anything but H.264, AAC, FLAC and WAV.
 
 ## Patents
 
-H.264, H.265 and HEIC are covered by patents in many countries. Who ships a decoder for them may need a licence, however it was written. The licence of this package covers its code only.
+H.264, H.265 and HEIC are covered by patents in many countries. Who ships something that reads or writes them may need a licence, however it was written. The licence of this package covers its code only.
 
 ## Checks
 

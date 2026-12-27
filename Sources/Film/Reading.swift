@@ -104,7 +104,7 @@ struct Arithmetic {
     /// How likely each thing is, above what is more likely.
     var states = InlineArray<512, UInt8>(repeating: 0)
     /// How much of the range the less likely has, for each state and four ranges, and the state after what was found.
-    private let parts: InlineArray<256, UInt8>, after: InlineArray<256, UInt8>
+    let parts: InlineArray<256, UInt8>, after: InlineArray<256, UInt8>
 
     init(_ data: [UInt8]) {
         self.data = data

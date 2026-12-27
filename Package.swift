@@ -10,10 +10,12 @@ let package = Package(
     products: [
         .library(name: "Sound", targets: ["Sound"]),
         .library(name: "Movies", targets: ["Movies"]),
+        .library(name: "Film", targets: ["Film"]),
     ],
     targets: [
         .target(name: "MediaBits", swiftSettings: settings),
         .target(name: "Movies", dependencies: ["MediaBits"], swiftSettings: settings),
+        .target(name: "Film", dependencies: ["MediaBits", "Movies"], swiftSettings: settings),
         .target(name: "Sound", dependencies: ["MediaBits", "Movies"], swiftSettings: settings),
     ]
 )

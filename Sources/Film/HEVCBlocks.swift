@@ -96,8 +96,8 @@ struct HEVCBlocks: ~Copyable {
     private var isPartDone = true, turn = 0, isBeginning = true, isFresh = false
     /// Whether the largest block has begun, and how things were then. If it needs something of another picture that isn't there yet, it is read
     /// once more.
-    private var isTreeBegun = false, readerThen: Arithmetic, scalesThen = (0, 0, false), missing: (frame: Frame, band: Int)?
-    var reader: Arithmetic
+    private var isTreeBegun = false, readerThen: Arithmetic<512>, scalesThen = (0, 0, false), missing: (frame: Frame, band: Int)?
+    var reader: Arithmetic<512>
     private var part: HEVCPart!, look: HEVCLook!, partNumber: Int32 = -1, lists: [[WideReference]] = [[], []], now = 0
     private var rowStates = InlineArray<512, UInt8>(repeating: 0), endStates = InlineArray<512, UInt8>(repeating: 0)
     /// How many bands of each picture in the lists are known to be there, and the numbers of those that were used already.
@@ -567,8 +567,8 @@ struct HEVCBlocks: ~Copyable {
         var lx = 0, ly = 0
         while lx < most, reader.bit(Place.lastX &+ from &+ lx &>> shift, &r, d) == 1 { lx &+= 1 }
         while ly < most, reader.bit(Place.lastY &+ from &+ ly &>> shift, &r, d) == 1 { ly &+= 1 }
-        if lx > 3 { let n = lx >> 1 - 1; lx = (2 + lx & 1) << n + Arithmetic.even(n, &r, d) }
-        if ly > 3 { let n = ly >> 1 - 1; ly = (2 + ly & 1) << n + Arithmetic.even(n, &r, d) }
+        if lx > 3 { let n = lx >> 1 - 1; lx = (2 + lx & 1) << n + Arithmetic<512>.even(n, &r, d) }
+        if ly > 3 { let n = ly >> 1 - 1; ly = (2 + ly & 1) << n + Arithmetic<512>.even(n, &r, d) }
         if kind == 2 { swap(&lx, &ly) }
         // How large a number of 1 is.
         let step = Int32([40, 45, 51, 57, 64, 72][q % 6] << (q / 6)), down = Int32(bits + log - 5), half = Int32(1) << (down - 1)
@@ -621,14 +621,14 @@ struct HEVCBlocks: ~Copyable {
                 hadMore = i == 0
                 if large >= 0, reader.bit(Place.two &+ (c > 0 ? 4 : 0) &+ set, &r, d) == 1 { levels[large & 15] = 3 }
                 let isHidden = hidesSigns && Int(found[0]) &- Int(found[(count &- 1) & 15]) > 3, signs = count &- (isHidden ? 1 : 0)
-                let sign = Arithmetic.even(signs, &r, d) &<< (16 &- signs)
+                let sign = Arithmetic<512>.even(signs, &r, d) &<< (16 &- signs)
                 var rice = 0, sum: Int32 = 0
                 for m in 0..<count {
                     var v = levels[m & 15]
                     if v == (m < 8 ? m == large ? 3 : 2 : 1) {
                         var t = 0
-                        while t < 32, Arithmetic.even(&r, d) == 1 { t &+= 1 }
-                        v &+= Int32(truncatingIfNeeded: t < 4 ? t &<< rice &+ Arithmetic.even(rice, &r, d) : ((1 &<< (t &- 3)) &+ 3 &- 1) &<< rice &+ (t &- 3 &+ rice > 16 ? 0 : Arithmetic.even(t &- 3 &+ rice, &r, d)))
+                        while t < 32, Arithmetic<512>.even(&r, d) == 1 { t &+= 1 }
+                        v &+= Int32(truncatingIfNeeded: t < 4 ? t &<< rice &+ Arithmetic<512>.even(rice, &r, d) : ((1 &<< (t &- 3)) &+ 3 &- 1) &<< rice &+ (t &- 3 &+ rice > 16 ? 0 : Arithmetic<512>.even(t &- 3 &+ rice, &r, d)))
                         if v > 3 &<< Int32(rice), rice < 4 { rice &+= 1 }
                     }
                     sum &+= v

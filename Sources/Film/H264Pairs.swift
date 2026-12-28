@@ -85,22 +85,25 @@ extension H264Blocks {
         leftAt = l?.at ?? 0; topAt = t?.at ?? 0; cornerAt = c?.at ?? 0; rightAt = r?.at ?? 0; cornerSmall = c?.small ?? 0
         if hasLeft { for i in 0..<4 { let n = near(-1, i * 4)!; leftRows[i] = n.y; leftSmall[i] = n.small } }
         line = isCut ? (y >> 1) * 16 : y * 16
-        let first = isCut ? (y & ~1) * 16 + own : line, colorFirst = isCut ? (y & ~1) * 8 + own : line / 2
+        let high = 4 * down, first = isCut ? (y & ~1) * 16 + own : line, colorFirst = isCut ? (y & ~1) * high + own : y * high
         step = isCut ? 2 * s : s; colorStep = isCut ? 2 * cs : cs
-        brightAt = layout.start + first * s + x * 16; colorAt = layout.colorStart + colorFirst * cs + x * 8
+        brightAt = layout.start + first * s + x * 16; colorAt = layout.colorStart + colorFirst * cs + x * 4 * across
     }
     mutating func beginPaired() {
         lookAround(); clear()
-        for i in 0..<64 { count[i] = 0; colorCount[i] = 0 }
-        let plane = wide * high * 4, above = topAt / wide
+    }
+    mutating func beginPairedCounts() {
+        let above = topAt / wide
         for i in 0..<4 {
             count[cell(i, -1) & 63] = hasTop ? counts[small(above, x, i, 3)] : 64
             count[cell(-1, i) & 63] = hasLeft ? counts[small(leftRows[i], x - 1, 3, leftSmall[i])] : 64
         }
         for c in 0..<2 {
-            for i in 0..<2 {
-                colorCount[(c * 32 + cell(i, -1)) & 63] = hasTop ? colorCounts[c * plane + small(above, x, i, 1, 2)] : 64
-                colorCount[(c * 32 + cell(-1, i)) & 63] = hasLeft ? colorCounts[c * plane + small(leftRows[2 * i], x - 1, 1, leftSmall[2 * i] >> 1, 2)] : 64
+            for i in 0..<across { count[(64 + c * 64 + cell(i, -1)) & 255] = hasTop ? colorCounts[colorSmall(c, x, above, i, down - 1)] : 64 }
+            for i in 0..<down {
+                // Where there are as many rows as in brightness, they are next to the same ones.
+                let k = i * 4 / down
+                count[(64 + c * 64 + cell(-1, i)) & 255] = hasLeft ? colorCounts[colorSmall(c, x - 1, leftRows[k], across - 1, leftSmall[k] * down / 4)] : 64
             }
         }
     }
@@ -169,8 +172,9 @@ extension H264Blocks {
         guard parts[at] >= 0 else { return }
         let how = smoothing[Int(parts[at])]
         if how.kind == 1 { return }
-        let isCut = cuts[at] != 0, isLower = y & 1, top = y & ~1, isIntra = kinds[at].isIntra, n = numbered[at], shift = isCut ? 1 : 0, s = layout.stride, cs = layout.colorStride
-        let p = layout.start + (isCut ? top * 16 + isLower : y * 16) * s + x * 16, c = layout.colorStart + (isCut ? top * 8 + isLower : y * 8) * cs + x * 8
+        let isCut = cuts[at] != 0, isLower = y & 1, top = y & ~1, isIntra = kinds[at].isIntra, n = numbered[at], shift = isCut ? 1 : 0, s = layout.stride, cs = layout.colorStride, high = 4 * self.down
+        let p = layout.start + (isCut ? top * 16 + isLower : y * 16) * s + x * 16
+        let colorLine = isCut ? top * high + isLower : y * high, c = layout.colorStart + colorLine * cs + x * 4 * self.across
         let step = s << shift, colorStep = cs << shift, jump = flags[at] & 8 != 0 ? 2 : 1
         let hasLeft = x > 0 && parts[at - 1] >= 0 && (how.kind != 2 || parts[at - 1] == parts[at]), isLikeLeft = hasLeft && cuts[at - 1] == cuts[at]
         let one = isIntra ? Edges() : different(x, y, hasLeft: isLikeLeft, hasTop: false, shift)
@@ -189,7 +193,7 @@ extension H264Blocks {
                 let o = (top + k) * wide + x - 1, m = numbered[o]
                 var two = 0
                 for g in 0..<4 { if down(n, 0) >> (isCut ? 2 * k + g >> 1 : g) & 1 == 1 || down(m, 3) >> (isCut ? g : 2 * isLower + g >> 1) & 1 == 1 { two |= 1 << g } }
-                soften(isCut ? p + 8 * k * step : p + k * s, isCut ? step : 2 * s, isCut ? c + 4 * k * colorStep : c + k * cs, isCut ? colorStep : 2 * cs, isDown: true, how, at, o, two, 15, isIntra || kinds[o].isIntra, isShort: true)
+                soften(isCut ? p + 8 * k * step : p + k * s, isCut ? step : 2 * s, isCut ? c + high / 2 * k * colorStep : c + k * cs, isCut ? colorStep : 2 * cs, isDown: true, how, at, o, two, 15, isIntra || kinds[o].isIntra, isShort: true)
             }
         }
         for e in Swift.stride(from: jump, to: 4, by: jump) {
@@ -212,9 +216,11 @@ extension H264Blocks {
                 if isEither || two | other != 0 { soften(p, step, c, colorStep, isDown: false, how, at, o, two, other, isEither && !isCut) }
             }
         }
-        for e in Swift.stride(from: jump, to: 4, by: jump) {
-            let two = isIntra ? 0 : across(n, e) | across(n, e - 1), other = isIntra ? 0 : across(one.top, e)
-            if isIntra || two | other != 0 { soften(p + 4 * e * step, step, e == 2 ? c + 4 * colorStep : nil, colorStep, isDown: false, how, at, at, two, other, false) }
+        // Colours always have the smaller blocks, so where they have as many rows as pixels, there are edges that brightness doesn't have.
+        let isTall = self.down == 4 && !isAlike
+        for e in Swift.stride(from: isTall ? 1 : jump, to: 4, by: isTall ? 1 : jump) {
+            let two = isIntra ? 0 : across(n, e) | across(n, e - 1), other = isIntra ? 0 : across(one.top, e), color = isTall ? e : e == 2 ? 1 : nil
+            if isIntra || two | other != 0 { soften(e % jump == 0 ? p + 4 * e * step : nil, step, color.map { c + 4 * $0 * colorStep }, colorStep, isDown: false, how, at, at, two, other, false) }
         }
     }
     /// Which small blocks at the upper edge come from another picture than those above, or from farther away.
@@ -227,16 +233,13 @@ extension H264Blocks {
     /// - Parameters:
     ///   - at: The block whose edge it is, and then the one at the other side.
     ///   - isShort: Whether it is half as long.
-    private mutating func soften(_ p: Int, _ step: Int, _ c: Int?, _ colorStep: Int, isDown: Bool, _ how: (kind: Int, alpha: Int, beta: Int, colors: SIMD2<Int>), _ at: Int, _ other: Int, _ two: Int, _ one: Int, _ isStrong: Bool, isShort: Bool = false) {
-        let a = Int(scales[at]), b = Int(scales[other]), n = isShort ? 8 : 16
-        let e = Self.edge((a + b + 1) >> 1, how.alpha, how.beta, two, one, isStrong, n / 4)
-        if e.isOn { Blocks.smooth(&planes.y, p, step, isDown: isDown, e, false, n) }
-        guard let c, film.colorKind > 0 else { return }
-        for k in 0..<2 {
-            let l = Int(H264Tables.colorScale[min(max(a + how.colors[k], 0), 51)]), m = Int(H264Tables.colorScale[min(max(b + how.colors[k], 0), 51)])
-            let g = Self.edge((l + m + 1) >> 1, how.alpha, how.beta, two, one, isStrong, n / 8)
-            if !g.isOn { continue }
-            if k == 0 { Blocks.smooth(&planes.u, c, colorStep, isDown: isDown, g, true, n / 2) } else { Blocks.smooth(&planes.v, c, colorStep, isDown: isDown, g, true, n / 2) }
+    private mutating func soften(_ p: Int?, _ step: Int, _ c: Int?, _ colorStep: Int, isDown: Bool, _ how: (kind: Int, alpha: Int, beta: Int, colors: SIMD2<Int>), _ at: Int, _ other: Int, _ two: Int, _ one: Int, _ isStrong: Bool, isShort: Bool = false) {
+        let a = Int(scales[at]), m = Mark(near: Int(scales[other]), two: two, one: one, isStrong: isStrong), n = isShort ? 8 : 16
+        if let p {
+            for k in 0..<(isAlike ? 3 : 1) { let e = edge(k, a, m, how, n / 4); if e.isOn { N.smooth(&planes[k], p, step, isDown: isDown, e, false, n, bits(k)) } }
         }
+        guard let c, hasColor, !isAlike else { return }
+        let count = isDown ? n * down / 4 : 8
+        for k in 1..<3 { let g = edge(k, a, m, how, count / 4); if g.isOn { N.smooth(&planes[k], c, colorStep, isDown: isDown, g, true, count, bits(1)) } }
     }
 }

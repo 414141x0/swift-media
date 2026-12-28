@@ -12,7 +12,7 @@ struct WritingTests {
     @Test func arithmeticIsReadAsItWasWritten() {
         var random = SystemRandomNumberGenerator()
         for _ in 0..<300 {
-            var start = Arithmetic([])
+            var start = Arithmetic<2048>([])
             for i in 0..<512 { start.states[i] = UInt8.random(in: 0..<124, using: &random) }
             var w = ArithmeticWriter(start), all: [(Int, Int)] = []
             let bias = Int.random(in: 1..<30, using: &random)
@@ -23,7 +23,7 @@ struct WritingTests {
                 if i == -1 { w.even(v) } else if i == -2 { w.end(false) } else { w.bit(i, v) }
             }
             w.end(true)
-            var r = Arithmetic(w.bytes)
+            var r = Arithmetic<2048>(w.bytes)
             r.states = start.states; r.start(at: 0)
             var firstWrong: Int?
             for (k, (i, v)) in all.enumerated() where firstWrong == nil {

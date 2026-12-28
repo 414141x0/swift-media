@@ -54,7 +54,7 @@ final class Frame: Sendable {
     }
     /// The band with a row, and where in it the first number of that is.
     func row(_ plane: Int, _ y: Int) -> (Band, Int) {
-        let k = min((plane > 0 ? 2 * y : y) / layout.high, layout.count - 1)
+        let k = min(y << layout.fewer(plane).y / layout.high, layout.count - 1)
         return (band(k), layout.start(plane, k) + y * (plane > 0 ? layout.colorStride : layout.stride))
     }
     /// Waits until a band is done.

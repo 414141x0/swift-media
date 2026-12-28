@@ -8,20 +8,25 @@ struct H264Film: Equatable {
     var profile = 0, number = 0, colorKind = 1, frameBits = 4, orderKind = 0, orderBits = 4
     var isOrderPlain = false, plainOffset = 0, lowerOffset = 0, offsets: [Int] = []
     var references = 0, canSkip = false, wide = 0, high = 0, isDirectCoarse = false
+    /// How many bits numbers have, for brightness and for colours, and whether blocks can keep all of what they were.
+    var bits = SIMD2(8, 8), canBeExact = false
     /// Whether pictures can have been taken as two halves, each with every other line, and whether each pair of blocks can say which it is.
     var isMixed = false, isAdaptive = false
+    /// How many pixels at the edges aren't to be seen.
     var crop = (left: 0, right: 0, top: 0, bottom: 0)
     /// How many pictures can come later than those that are shown after them.
     var delay: Int?
     var colors = PictureColors()
-    /// What each frequency is multiplied with, in 6 lists of 16 and 2 of 64.
+    /// What each frequency is multiplied with, in 6 lists of 16 and 6 of 64.
     var matrices: H264Matrices?
-    var layout: PictureLayout { PictureLayout(width: wide * 16, height: high * 16) }
+    var layout: PictureLayout { PictureLayout(width: wide * 16, height: high * 16, fewer: fewer) }
     /// That of every other line.
-    var halfLayout: PictureLayout { PictureLayout(width: wide * 16, height: high * 8) }
+    var halfLayout: PictureLayout { PictureLayout(width: wide * 16, height: high * 8, fewer: fewer) }
+    /// 1 where there are half as many colours as pixels. Films without any are taken as if they had as few as others.
+    var fewer: SIMD2<Int> { SIMD2(colorKind == 3 ? 0 : 1, colorKind > 1 ? 0 : 1) }
     /// The same for a half that is made on its own.
     var half: H264Film { var f = self; f.high /= 2; return f }
-    static func == (a: Self, b: Self) -> Bool { a.wide == b.wide && a.high == b.high && a.isMixed == b.isMixed && a.isAdaptive == b.isAdaptive && a.references == b.references && a.crop == b.crop && a.colorKind == b.colorKind }
+    static func == (a: Self, b: Self) -> Bool { a.wide == b.wide && a.high == b.high && a.isMixed == b.isMixed && a.isAdaptive == b.isAdaptive && a.references == b.references && a.crop == b.crop && a.colorKind == b.colorKind && a.bits == b.bits && a.canBeExact == b.canBeExact }
 
     init(_ d: [UInt8]) throws(MediaError) {
         var b = FilmBits(d)
@@ -30,8 +35,12 @@ struct H264Film: Equatable {
         number = b.number()
         if [100, 110, 122, 244, 44, 83, 86, 118, 128].contains(profile) {
             colorKind = b.number()
-            guard colorKind < 2, b.number() == 0, b.number() == 0, !b.flag() else { throw .unsupported }
-            if b.flag() { matrices = H264Matrices(&b, 8, nil) }
+            guard colorKind < 4 else { throw .damaged }
+            // Colours can also be three pictures of their own. Only films that test decoders are like that, and hardly any decoder can read them.
+            if colorKind == 3, b.flag() { throw .unsupported }
+            bits = SIMD2(b.number() + 8, b.number() + 8); canBeExact = b.flag()
+            guard bits.x < 15, bits.y < 15 else { throw .damaged }
+            if b.flag() { matrices = H264Matrices(&b, colorKind == 3 ? 12 : 8, nil) }
         }
         frameBits = b.number() + 4; orderKind = b.number()
         if orderKind == 0 { orderBits = b.number() + 4 } else if orderKind == 1 {
@@ -44,8 +53,8 @@ struct H264Film: Equatable {
         isMixed = !b.flag()
         if isMixed { high *= 2; isAdaptive = b.flag() }
         isDirectCoarse = b.flag()
-        if b.flag() { crop = (b.number(), b.number(), b.number(), b.number()); if isMixed { crop.top *= 2; crop.bottom *= 2 } }
-        guard !b.isShort, frameBits < 17, orderBits < 17, orderKind < 3, references < 17, 1...1024 ~= wide, 1...1024 ~= high, 2 * (crop.left + crop.right) < wide * 16, 2 * (crop.top + crop.bottom) < high * 16, isDirectCoarse || !isMixed else { throw .damaged }
+        if b.flag() { let x = colorKind == 1 || colorKind == 2 ? 2 : 1, y = (colorKind == 1 ? 2 : 1) * (isMixed ? 2 : 1); crop = (b.number() * x, b.number() * x, b.number() * y, b.number() * y) }
+        guard !b.isShort, frameBits < 17, orderBits < 17, orderKind < 3, references < 17, 1...1024 ~= wide, 1...1024 ~= high, crop.left + crop.right < wide * 16, crop.top + crop.bottom < high * 16, isDirectCoarse || !isMixed else { throw .damaged }
         if b.flag() { readUse(&b) }
         if delay == nil {
             // Films that must not wait say so with their profile. Otherwise as many as there is room for.
@@ -79,7 +88,9 @@ struct H264Film: Equatable {
     }
 }
 
-struct H264Matrices {
+struct H264Matrices: Equatable {
+    /// Those of 4 by 4 are for blocks that are made from what is around them, in brightness and both colours, and then for others. Those of 8 by 8
+    /// change between both kinds.
     var four: [[UInt8]] = [], eight: [[UInt8]] = []
 
     /// The same for blocks that have every other line.
@@ -98,7 +109,7 @@ struct H264Matrices {
     static let usual8: [[UInt8]] = (0..<2).map { Array(H264Tables.matrix8[$0 * 64..<$0 * 64 + 64]) }
     static let flat = H264Matrices()
 
-    init() { four = [[UInt8]](repeating: [UInt8](repeating: 16, count: 16), count: 6); eight = [[UInt8]](repeating: [UInt8](repeating: 16, count: 64), count: 2) }
+    init() { four = [[UInt8]](repeating: [UInt8](repeating: 16, count: 16), count: 6); eight = [[UInt8]](repeating: [UInt8](repeating: 16, count: 64), count: 6) }
     /// - Parameter film: Those that parts of a film use if they have none.
     init(_ b: inout FilmBits, _ count: Int, _ film: H264Matrices?) {
         func list(_ n: Int, _ usual: [UInt8], _ before: [UInt8]) -> [UInt8] {
@@ -113,14 +124,17 @@ struct H264Matrices {
             return all
         }
         for i in 0..<6 { four.append(list(16, Self.usual4[i / 3], i % 3 == 0 ? film?.four[i] ?? Self.usual4[i / 3] : four[i - 1])) }
-        for i in 0..<2 { eight.append(i < count - 6 ? list(64, Self.usual8[i], film?.eight[i] ?? Self.usual8[i]) : film?.eight[i] ?? Self.usual8[i]) }
+        for i in 0..<6 {
+            let before = i < 2 || i >= count - 6 ? film?.eight[i] ?? Self.usual8[i & 1] : eight[i - 2]
+            eight.append(i < count - 6 ? list(64, Self.usual8[i & 1], before) : before)
+        }
     }
 }
 
 /// What some pictures have in common.
 struct H264Look {
     var number = 0, film = 0, isArithmetic = false, hasLowerOrder = false, counts = SIMD2(1, 1), isWeighted = false, bothWeighted = 0
-    var scale = 26, colorOffsets = SIMD2(0, 0), hasSmoothing = false, isIntraAlone = false, canRepeat = false, hasEights = false
+    var scale = 26, colorOffsets = SIMD2(0, 0), hasSmoothing = false, isMisread = false, isIntraAlone = false, canRepeat = false, hasEights = false
     var matrices: H264Matrices?
 
     init(_ d: [UInt8], _ films: [H264Film?]) throws(MediaError) {
@@ -137,7 +151,7 @@ struct H264Look {
         matrices = films[film]?.matrices
         if b.hasMore {
             hasEights = b.flag()
-            if b.flag() { matrices = H264Matrices(&b, hasEights ? 8 : 6, matrices) }
+            if b.flag() { matrices = H264Matrices(&b, hasEights ? films[film]?.colorKind == 3 ? 12 : 8 : 6, matrices) }
             colorOffsets[1] = b.signedNumber()
         }
     }
@@ -215,6 +229,6 @@ struct H264Part {
         if l.isArithmetic, kind != .whole { start = b.number() + 1 }
         scale = l.scale + b.signedNumber()
         if l.hasSmoothing { smoothing = b.number(); if smoothing != 1 { alpha = b.signedNumber() * 2; beta = b.signedNumber() * 2 } }
-        guard !b.isShort, 0..<52 ~= scale, start < 4, smoothing < 3, abs(alpha) < 13, abs(beta) < 13 else { throw .damaged }
+        guard !b.isShort, -6 * (f.bits.x - 8)..<52 ~= scale, start < 4, smoothing < 3, abs(alpha) < 13, abs(beta) < 13 else { throw .damaged }
     }
 }

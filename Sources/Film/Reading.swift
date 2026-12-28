@@ -96,13 +96,14 @@ struct Unit {
 }
 
 /// Reads things of which one of two is more likely than the other. How likely, each kind of thing learns on the way.
-struct Arithmetic {
+/// - Parameter things: How many there are, a power of two.
+struct Arithmetic<let things: Int> {
     /// Where it is, and how far the range has come. Whoever reads a lot takes this in hand.
     struct Place { var next = 0, range: UInt64 = 510, value: UInt64 = 0, spare = 0 }
     let data: [UInt8]
     var place = Place()
     /// How likely each thing is, above what is more likely.
-    var states = InlineArray<512, UInt8>(repeating: 0)
+    var states = InlineArray<things, UInt8>(repeating: 0)
     /// How much of the range the less likely has, for each state and four ranges, and the state after what was found.
     let parts: InlineArray<256, UInt8>, after: InlineArray<256, UInt8>
 
@@ -115,7 +116,7 @@ struct Arithmetic {
         }
     }
     /// Begins at a byte. What was learned stays.
-    mutating func start(at byte: Int) { place = Place(next: byte, spare: -9); Self.fill(&place, data.span.bytes) }
+    mutating func start(at byte: Int) { var p = Place(next: byte, spare: -9); Self.fill(&p, data.span.bytes); place = p }
     /// The first byte that wasn't used, after something has ended.
     var byte: Int { (place.next &* 8 &- place.spare &+ 7) &>> 3 }
     var isShort: Bool { place.next &- place.spare / 8 > data.count &+ 8 }
@@ -129,12 +130,12 @@ struct Arithmetic {
     /// 1 or 0 for a thing.
     @inline(__always) mutating func bit(_ i: Int, _ p: inout Place, _ d: borrowing RawSpan) -> Int {
         if p.spare < 8 { Self.fill(&p, d) }
-        let s = states[i & 511], l = UInt64(parts[Int(s & 126) &<< 1 | Int(truncatingIfNeeded: p.range &>> 6) & 3]), r = p.range &- l, edge = r &<< UInt64(p.spare)
+        let s = states[i & (things &- 1)], l = UInt64(parts[Int(s & 126) &<< 1 | Int(truncatingIfNeeded: p.range &>> 6) & 3]), r = p.range &- l, edge = r &<< UInt64(p.spare)
         // What is found can't be guessed, so nothing depends on it but numbers.
         let isLess: UInt64 = p.value >= edge ? 1 : 0, mask = 0 &- isLess
         p.value = p.value &- edge & mask
         let found = r ^ (r ^ l) & mask, shift = found.leadingZeroBitCount &- 55
-        states[i & 511] = after[Int(s) | Int(truncatingIfNeeded: isLess) &<< 7]
+        states[i & (things &- 1)] = after[Int(s) | Int(truncatingIfNeeded: isLess) &<< 7]
         p.range = found &<< UInt64(shift); p.spare &-= shift
         return Int(s & 1) ^ Int(truncatingIfNeeded: isLess)
     }
@@ -156,16 +157,17 @@ struct Arithmetic {
         return Int(truncatingIfNeeded: v)
     }
     mutating func bit(_ i: Int) -> Int { let data = data; var p = place; let v = bit(i, &p, data.span.bytes); place = p; return v }
-    mutating func even() -> Int { Self.even(&place, data.span.bytes) }
-    @inline(__always) mutating func even(_ n: Int) -> Int { var v = 0, n = n; while n > 16 { v = v &<< 16 | Self.even(16, &place, data.span.bytes); n &-= 16 }; return v &<< n | Self.even(n, &place, data.span.bytes) }
+    mutating func even() -> Int { var p = place; let v = Self.even(&p, data.span.bytes); place = p; return v }
+    @inline(__always) mutating func even(_ n: Int) -> Int { var v = 0, n = n, p = place; while n > 16 { v = v &<< 16 | Self.even(16, &p, data.span.bytes); n &-= 16 }; v = v &<< n | Self.even(n, &p, data.span.bytes); place = p; return v }
     /// Whether something ends here.
     mutating func isEnd() -> Bool {
-        if place.spare < 8 { Self.fill(&place, data.span.bytes) }
-        place.range &-= 2
-        if place.value >= place.range &<< UInt64(place.spare) { return true }
-        let shift = place.range < 256 ? 1 : 0
-        place.range = place.range &<< UInt64(shift); place.spare &-= shift
-        return false
+        var p = place
+        if p.spare < 8 { Self.fill(&p, data.span.bytes) }
+        p.range &-= 2
+        let isEnd = p.value >= p.range &<< UInt64(p.spare)
+        if !isEnd, p.range < 256 { p.range = p.range &<< 1; p.spare &-= 1 }
+        place = p
+        return isEnd
     }
 
     /// Numbers of which most are 0: which of the first `n` aren't, and what they are. Returns how many.

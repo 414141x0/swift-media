@@ -54,7 +54,7 @@ struct H264Writer: ~Copyable {
     typealias V = SIMD2<Int16>
 
     private let heads: H264Heads, wide: Int, high: Int, layout: PictureLayout
-    private var blocks: H264Blocks, out = ArithmeticWriter(Arithmetic([]))
+    private var blocks: H264Blocks<UInt8>, out = ArithmeticWriter(Arithmetic([]))
     /// How much coarser or finer each block is than the rest of its picture.
     private var finer: [Int]
 
@@ -305,12 +305,12 @@ struct H264Writer: ~Copyable {
     /// Writes a block that is guessed from around it, unless that takes more than `limit`.
     @discardableResult private mutating func alone(limit: Int) -> Bool {
         let at = blocks.at, p = layout.start + blocks.y * 16 * layout.stride + blocks.x * 16
-        let around = H264Blocks.Around(left: blocks.hasLeft, top: blocks.hasTop, corner: blocks.hasCorner, right: blocks.hasRight)
+        let around = H264Blocks<UInt8>.Around(left: blocks.hasLeft, top: blocks.hasTop, corner: blocks.hasCorner, right: blocks.hasRight)
         let kinds: InlineArray<4, Bool> = [around.top, around.left, true, around.left && around.top && around.corner]
         var best = 2, cost = Int.max
         for k in [2, 0, 1, 3] where kinds[k] {
-            Blocks.whole(&blocks.planes.y, p, layout.stride, 16, k, around.left, around.top)
-            load(blocks.planes.y, p, layout.stride)
+            Blocks.whole(&blocks.planes[0], p, layout.stride, 16, 16, k, around.left, around.top)
+            load(blocks.planes[0], p, layout.stride)
             let c = Blocks.effort(guess, bright, 16, B(repeating: 255)) + (k == 2 ? 3 : 4) * price >> 4
             if c < cost { cost = c; best = k }
         }
@@ -329,8 +329,8 @@ struct H264Writer: ~Copyable {
         if !isWhole { blocks.forgetMotion(); skip(false) }
         var parts = 0
         if isSmall { parts = cut(isIntra: true) } else {
-            Blocks.whole(&blocks.planes.y, p, layout.stride, 16, best, around.left, around.top)
-            load(blocks.planes.y, p, layout.stride)
+            Blocks.whole(&blocks.planes[0], p, layout.stride, 16, 16, best, around.left, around.top)
+            load(blocks.planes[0], p, layout.stride)
             wholeLevels()
             for k in 0..<16 where filled[k] != 0 { parts = 15 }
         }
@@ -341,13 +341,13 @@ struct H264Writer: ~Copyable {
         for k in 0..<4 {
             let kind = [2, 1, 0, 3][k]
             guard kinds[kind] else { continue }
-            Blocks.whole(&blocks.planes.u, c, t, 8, kind, around.left, around.top); Blocks.whole(&blocks.planes.v, c, t, 8, kind, around.left, around.top)
+            Blocks.whole(&blocks.planes[1], c, t, 8, 8, kind, around.left, around.top, isColor: true); Blocks.whole(&blocks.planes[2], c, t, 8, 8, kind, around.left, around.top, isColor: true)
             loadColors(c)
             let e = Blocks.effort(guess, colors, 8, B(repeating: 255)) + (k == 0 ? 1 : k == 1 ? 2 : 3) * price >> 4
             if e < cost { cost = e; color = k }
         }
         let kind = [2, 1, 0, 3][color]
-        Blocks.whole(&blocks.planes.u, c, t, 8, kind, around.left, around.top); Blocks.whole(&blocks.planes.v, c, t, 8, kind, around.left, around.top)
+        Blocks.whole(&blocks.planes[1], c, t, 8, 8, kind, around.left, around.top, isColor: true); Blocks.whole(&blocks.planes[2], c, t, 8, 8, kind, around.left, around.top, isColor: true)
         loadColors(c)
         parts |= colorLevels(colorIntra, isIntra: true) << 4
 
@@ -369,7 +369,7 @@ struct H264Writer: ~Copyable {
         return true
     }
     /// Guesses four large or 16 small parts, each from those before it. Returns what that takes, or nothing if it is more than `limit`.
-    private mutating func pieces(_ p: Int, _ around: H264Blocks.Around, limit: Int, isLarge: Bool) -> Int? {
+    private mutating func pieces(_ p: Int, _ around: H264Blocks<UInt8>.Around, limit: Int, isLarge: Bool) -> Int? {
         blocks.beginDirections()
         let s = layout.stride
         var cost = (isLarge ? 6 : 12) * price >> 4
@@ -382,20 +382,20 @@ struct H264Writer: ~Copyable {
                 for r in 0..<8 { target[r] = B(lowHalf: i == 0 ? bright[(j * 4 + r) & 15].lowHalf : bright[(j * 4 + r) & 15].highHalf, highHalf: .zero) }
                 for d in 0..<9 {
                     guard d == 2 || (d == 0 || d == 3 || d == 7 ? t : d == 1 || d == 8 ? l : l && t && c) else { continue }
-                    Blocks.small(&blocks.planes.y, a, s, 8, d, l, t, c, r)
-                    load(blocks.planes.y, a, s, 8)
+                    Blocks.small(&blocks.planes[0], a, s, 8, d, l, t, c, r)
+                    load(blocks.planes[0], a, s, 8)
                     let e = Blocks.effort8(guess, target, 8, mask) + (d == usual ? price : 4 * price) >> 4
                     if e < least { least = e; best = d }
                 }
                 cost += least
                 if cost >= limit { return nil }
-                Blocks.small(&blocks.planes.y, a, s, 8, best, l, t, c, r)
-                load(blocks.planes.y, a, s, 8)
+                Blocks.small(&blocks.planes[0], a, s, 8, best, l, t, c, r)
+                load(blocks.planes[0], a, s, 8)
                 for y in 0..<2 { for x in 0..<2 { blocks.direction[cell(i + x, j + y) & 63] = Int8(best) } }
                 var e = Blocks.Eight(repeating: .zero)
                 for r in 0..<8 { e[r] = Blocks.wide(target[r]).lowHalf &- Blocks.wide(guess[r]).lowHalf }
                 fit8(q, &e, intra)
-                if put8(q, intra.scale * 64) { Blocks.add8(&blocks.numbers, q * 64, &blocks.planes.y, a, s) }
+                if put8(q, intra.scale * 64) { Blocks.add8(&blocks.numbers, q * 64, &blocks.planes[0], a, s) }
             }
             return cost
         }
@@ -405,19 +405,19 @@ struct H264Writer: ~Copyable {
             var best = 2, least = Int.max
             for d in 0..<9 {
                 guard d == 2 || (d == 0 || d == 3 || d == 7 ? o.top : d == 1 || d == 8 ? o.left : o.left && o.top && o.corner) else { continue }
-                Blocks.small(&blocks.planes.y, a, s, 4, d, o.left, o.top, o.corner, o.right)
-                let e = Blocks.effort(square(blocks.planes.y, a, s), target) + (d == usual ? price : 4 * price) >> 4
+                Blocks.small(&blocks.planes[0], a, s, 4, d, o.left, o.top, o.corner, o.right)
+                let e = Blocks.effort(square(blocks.planes[0], a, s), target) + (d == usual ? price : 4 * price) >> 4
                 if e < least { least = e; best = d }
             }
             cost += least
             if cost >= limit { return nil }
-            Blocks.small(&blocks.planes.y, a, s, 4, best, o.left, o.top, o.corner, o.right)
+            Blocks.small(&blocks.planes[0], a, s, 4, best, o.left, o.top, o.corner, o.right)
             blocks.direction[cell(i, j) & 63] = Int8(best)
-            let left = Blocks.wide(target) &- Blocks.wide(square(blocks.planes.y, a, s))
+            let left = Blocks.wide(target) &- Blocks.wide(square(blocks.planes[0], a, s))
             let rows: Blocks.Four = [W(lowHalf: SIMD8(lowHalf: left.lowHalf.lowHalf, highHalf: .zero), highHalf: .zero), W(lowHalf: SIMD8(lowHalf: left.lowHalf.highHalf, highHalf: .zero), highHalf: .zero),
                                      W(lowHalf: SIMD8(lowHalf: left.highHalf.lowHalf, highHalf: .zero), highHalf: .zero), W(lowHalf: SIMD8(lowHalf: left.highHalf.highHalf, highHalf: .zero), highHalf: .zero)]
             levels[k] = intra(Blocks.frequencies(rows)[0]); filled[k] = Blocks.places(levels[k])
-            if filled[k] != 0 { put(k, k * 16, (0 * 52 + intra.scale) * 16); Blocks.add4(&blocks.numbers, k * 16, &blocks.planes.y, a, s) }
+            if filled[k] != 0 { put(k, k * 16, (0 * 52 + intra.scale) * 16); Blocks.add4(&blocks.numbers, k * 16, &blocks.planes[0], a, s) }
         }
         return cost
     }
@@ -429,7 +429,7 @@ struct H264Writer: ~Copyable {
     }
     private mutating func load(_ p: borrowing [UInt8], _ at: Int, _ s: Int, _ n: Int = 16) { let d = p.span.bytes; for r in 0..<n { guess[r] = Blocks.load(d, at &+ r &* s) } }
     private mutating func loadColors(_ at: Int) {
-        let u = blocks.planes.u.span.bytes, v = blocks.planes.v.span.bytes, s = layout.colorStride
+        let u = blocks.planes[1].span.bytes, v = blocks.planes[2].span.bytes, s = layout.colorStride
         for r in 0..<8 { guess[r] = B(lowHalf: u.load(fromByteOffset: at &+ r &* s, as: SIMD8<UInt8>.self), highHalf: v.load(fromByteOffset: at &+ r &* s, as: SIMD8<UInt8>.self)) }
     }
 
@@ -438,7 +438,7 @@ struct H264Writer: ~Copyable {
     /// Finds what is left of a block that came from another picture. Returns which quarters have numbers, and above that, what colours have.
     /// - Parameter isFinal: Whether this is more than a question if anything is left at all.
     private mutating func fit(isFinal: Bool) -> Int {
-        load(blocks.planes.y, layout.start + blocks.y * 16 * layout.stride + blocks.x * 16, layout.stride)
+        load(blocks.planes[0], layout.start + blocks.y * 16 * layout.stride + blocks.x * 16, layout.stride)
         let all = B(repeating: 255)
         hasEights = isFinal && Blocks.effort8(bright, guess, 16, all) < Blocks.effort(bright, guess, 16, all)
         if hasEights {
@@ -604,10 +604,11 @@ struct H264Writer: ~Copyable {
             while n > 0 { out.bit(60 + c, 1); c = 2 + c >> 1; n -= 1 }
             out.bit(60 + c, 0)
             blocks.lastChange = d; blocks.scale = inter.scale
+            blocks.beginCounts()
             numbers(parts, whole >= 0)
-        } else { blocks.lastChange = 0 }
+            blocks.keepCounts()
+        } else { blocks.lastChange = 0; blocks.keepCounts(isEmpty: true) }
         blocks.scales[at] = UInt8(blocks.scale)
-        blocks.keepCounts()
         blocks.make(parts, whole, hasEights && whole < 0)
     }
     /// The numbers of a small block, of one of six kinds.
@@ -618,7 +619,7 @@ struct H264Writer: ~Copyable {
     private mutating func numbers(_ parts: Int, _ isWhole: Bool) {
         let at = blocks.at, isIntra = blocks.kinds[at].isIntra, missing = isIntra ? 1 : 0
         @inline(__always) func near(_ l: UInt8, _ t: UInt8) -> Int { (l == 64 ? missing : l > 0 ? 1 : 0) + 2 * (t == 64 ? missing : t > 0 ? 1 : 0) }
-        @inline(__always) func means(_ f: UInt8, _ b: borrowing H264Blocks) -> Int { (b.hasLeft ? b.flags[b.leftAt] & f != 0 ? 1 : 0 : missing) + 2 * (b.hasTop ? b.flags[b.topAt] & f != 0 ? 1 : 0 : missing) }
+        @inline(__always) func means(_ f: UInt8, _ b: borrowing H264Blocks<UInt8>) -> Int { (b.hasLeft ? b.flags[b.leftAt] & f != 0 ? 1 : 0 : missing) + 2 * (b.hasTop ? b.flags[b.topAt] & f != 0 ? 1 : 0 : missing) }
         var numbered: UInt16 = 0
         if isWhole {
             out.bit(85 + means(1, blocks), filled[24] != 0 ? 1 : 0)
@@ -649,16 +650,16 @@ struct H264Writer: ~Copyable {
             out.bit(97 + means(f, blocks), filled[k] != 0 ? 1 : 0)
             if filled[k] != 0 {
                 blocks.flags[at] |= f; numbers(3, k, 4)
-                for i in 0..<4 { blocks.put(Int32(levels[k][i]), i, 16 + c * 4, 0, 0) }
+                for i in 0..<4 { blocks.put(Int32(levels[k][i]), i, 16 + c * 16, 0, 5) }
                 blocks.spreadColor(c, isIntra)
             }
         }
         guard parts >> 5 != 0 else { return }
         for k in 0..<8 {
-            let c = k >> 2, p = (c * 32 + cell(k & 1, k >> 1 & 1)) & 63, isThere = filled[16 + k] != 0
-            out.bit(101 + near(blocks.colorCount[(p - 1) & 63], blocks.colorCount[(p - 8) & 63]), isThere ? 1 : 0)
-            blocks.colorCount[p] = isThere ? 1 : 0
-            if isThere { numbers(4, 16 + k, 15); put(16 + k, 256 + k * 16, (((isIntra ? 1 : 4) + c) * 52 + blocks.colorScale(c)) * 16); blocks.isMean[16 + k] = 2 }
+            let c = k >> 2, p = (64 + c * 64 + cell(k & 1, k >> 1 & 1)) & 255, isThere = filled[16 + k] != 0
+            out.bit(101 + near(blocks.count[(p - 1) & 255], blocks.count[(p - 8) & 255]), isThere ? 1 : 0)
+            blocks.count[p] = isThere ? 1 : 0
+            if isThere { numbers(4, 16 + k, 15); put(16 + k, 256 + c * 256 + (k & 3) * 16, (((isIntra ? 1 : 4) + c) * 52 + blocks.colorScale(c)) * 16); blocks.isMean[16 + c * 16 + k & 3] = 2 }
         }
     }
 }

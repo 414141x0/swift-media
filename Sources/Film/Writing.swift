@@ -7,21 +7,21 @@ import MediaBits
 struct ArithmeticWriter {
     private(set) var bytes: [UInt8] = []
     /// How likely each thing is, above what is more likely.
-    private var states: InlineArray<512, UInt8>
+    private var states: InlineArray<2048, UInt8>
     private var low: UInt64 = 0, range: UInt64 = 510, count = -9
     /// Bytes of 255, which become 0 if something is still carried over.
     private var waiting = 0
     private let parts: InlineArray<256, UInt8>, after: InlineArray<256, UInt8>
 
     /// Begins where a reader would, with what that knows.
-    init(_ a: borrowing Arithmetic) { states = a.states; parts = a.parts; after = a.after }
+    init(_ a: borrowing Arithmetic<2048>) { states = a.states; parts = a.parts; after = a.after }
 
     @inline(__always) mutating func bit(_ i: Int, _ v: Int) {
-        let s = states[i & 511], less = UInt64(parts[Int(s & 126) &<< 1 | Int(truncatingIfNeeded: range &>> 6) & 3])
+        let s = states[i & 2047], less = UInt64(parts[Int(s & 126) &<< 1 | Int(truncatingIfNeeded: range &>> 6) & 3])
         range &-= less
         let isLess = Int(s & 1) ^ v
         if isLess != 0 { low &+= range; range = less }
-        states[i & 511] = after[Int(s) | isLess &<< 7]
+        states[i & 2047] = after[Int(s) | isLess &<< 7]
         let shift = range.leadingZeroBitCount &- 55
         range = range &<< UInt64(shift); low = low &<< UInt64(shift); count &+= shift
         if count >= 0 { put() }

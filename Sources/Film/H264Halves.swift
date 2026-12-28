@@ -7,14 +7,14 @@ extension PictureLayout {
     /// - Parameters:
     ///   - which: 0 for the half with the first line, 1 for that with the second.
     ///   - from: How many rows are around the picture above it.
-    fileprivate func add(half k: Int, _ which: Int, of p: borrowing [UInt8], isColor: Bool, to out: inout [UInt8]) {
-        let half = isColor ? 1 : 0, s = stride >> half, r = room >> half, h = (height + half) >> half
-        for y in rows(k, half) { let at = (r + 2 * min(max(y, 0), h - 1) + which) * s; out += p[at..<at + s] }
+    fileprivate func add<T: H264Number>(half k: Int, _ which: Int, of p: borrowing [T], isColor: Bool, to out: inout [T]) {
+        let half = fewer(isColor ? 1 : 0), s = stride >> half.x, r = room >> half.y, h = (height + half.y) >> half.y
+        for y in rows(k, half.y) { let at = (r + 2 * min(max(y, 0), h - 1) + which) * s; out += p[at..<at + s] }
     }
     /// A band of the whole picture, for which `self` is the layout, of its two halves.
-    fileprivate func add(_ k: Int, of halves: [Frame], _ plane: Int, to out: inout [UInt8]) {
-        let half = plane > 0 ? 1 : 0, s = stride >> half, b = border >> half, h = (height + half) >> half
-        for y in rows(k, half) { let v = min(max(y, 0), h - 1), (band, at) = halves[v & 1].row(plane, v >> 1); out += band.bytes[at - b..<at - b + s] }
+    fileprivate func add<T: H264Number>(_ k: Int, of halves: [Frame], _ plane: Int, to out: inout [T]) {
+        let half = fewer(plane), s = stride >> half.x, b = border >> half.x, h = (height + half.y) >> half.y
+        for y in rows(k, half.y) { let v = min(max(y, 0), h - 1), (band, at) = halves[v & 1].row(plane, v >> 1); out += T.numbers(band)[at - b..<at - b + s] }
     }
     /// The rows of a band, with those around it.
     private func rows(_ k: Int, _ half: Int) -> Range<Int> {
@@ -24,13 +24,13 @@ extension PictureLayout {
 
 extension Frame {
     /// Makes those bands for which there is enough of both halves.
-    func weave() {
+    func weave<T: H264Number>(_: T.Type) {
         let done = min(halves[0].count, halves[1].count), rows = done == halves[0].layout.count ? layout.height : 2 * done * layout.high
         while count < layout.count, min((count + 1) * layout.high, layout.height) <= rows {
-            var all: [UInt8] = []
+            var all: [T] = []
             all.reserveCapacity(layout.size(count))
             for plane in 0..<3 { layout.add(count, of: halves, plane, to: &all) }
-            add(Band(bytes: all))
+            add(T.band(all, Motion()))
         }
     }
 }
@@ -42,11 +42,10 @@ extension H264Blocks {
         let l = halfLayout
         while halvesOut < l.count, 2 * min((halvesOut + 1) * l.high, l.height) <= rows {
             for h in 0..<2 {
-                var all: [UInt8] = []
+                var all: [N] = []
                 all.reserveCapacity(l.size(halvesOut))
-                l.add(half: halvesOut, h, of: planes.y, isColor: false, to: &all)
-                l.add(half: halvesOut, h, of: planes.u, isColor: true, to: &all); l.add(half: halvesOut, h, of: planes.v, isColor: true, to: &all)
-                f.halves[h].add(Band(bytes: all))
+                for c in 0..<3 { l.add(half: halvesOut, h, of: planes[c], isColor: c > 0, to: &all) }
+                f.halves[h].add(N.band(all, Motion()))
             }
             halvesOut += 1
         }

@@ -33,7 +33,7 @@ struct H264Decoder: ~Copyable {
     private var half: (pass: H264Pass, number: Int, frame: Int32)?, isSecond = false
     // What the last ones had.
     private var highOrder = 0, lowOrder = 0, lastNumber = 0, lastOffset = 0, wasReset = false, lastReferenceNumber = 0
-    private var isStarted = false
+    private var isStarted = false, isMisread = false
     /// How many bytes say how long a unit is, or 0 if they begin with three bytes.
     var lengthSize = 0
 
@@ -88,11 +88,19 @@ struct H264Decoder: ~Copyable {
             if !isStarted { if p.kind != .whole && !p.isKey { return }; isStarted = true }
             if let q = part, isNew(p, q) { finish() }
             if part == nil { try start(p) } else { part!.marks = p.marks }
-            let l = looks[p.look]!
+            var l = looks[p.look]!
+            l.isMisread = isMisread
             parts.append(H264Slice(unit: u, position: b.position, part: p, look: l, lists: lists(p)))
+        case 6: if let v = Self.version(u.data) { isMisread = v < 151 }
         case 9: finish()
         default: break
         }
+    }
+    /// Which version of x264 made the film, if it says so. Early ones had their own idea of films with as many colours as pixels.
+    private static func version(_ d: [UInt8]) -> Int? {
+        let name: [UInt8] = Array("x264 - core ".utf8)
+        guard d.count > 32, d[0] == 5, let i = (17..<24).first(where: { d[$0..<$0 + name.count].elementsEqual(name) }) else { return nil }
+        return d[(i + name.count)...].prefix { 48..<58 ~= $0 }.reduce(0) { $0 * 10 + Int($1) - 48 }
     }
     private func isNew(_ a: H264Part, _ b: H264Part) -> Bool {
         a.frameNumber != b.frameNumber || a.look != b.look && looks[a.look]!.film != looks[b.look]!.film || a.isReference != b.isReference || a.isKey != b.isKey || a.keyNumber != b.keyNumber || a.isHalf != b.isHalf || a.isLower != b.isLower || a.orderLow != b.orderLow || a.orderDelta != b.orderDelta
@@ -322,7 +330,7 @@ struct H264Decoder: ~Copyable {
         kept[i].isWaiting = false
         let k = kept[i]
         guard let frame = k.frame else { return }
-        finished.append(Picture(width: frame.layout.width - 2 * (f.crop.left + f.crop.right), height: frame.layout.height - 2 * (f.crop.top + f.crop.bottom), time: k.time, colors: f.colors, bits: 8, colorBits: 8, frame: frame, left: 2 * f.crop.left, top: 2 * f.crop.top))
+        finished.append(Picture(width: frame.layout.width - f.crop.left - f.crop.right, height: frame.layout.height - f.crop.top - f.crop.bottom, time: k.time, colors: f.colors, bits: f.bits.x, colorBits: f.bits.y, frame: frame, left: f.crop.left, top: f.crop.top))
         if !k.isReference { kept.remove(at: i) }
     }
     private mutating func empty() { while kept.contains(where: { $0.isWaiting }) { show() } }

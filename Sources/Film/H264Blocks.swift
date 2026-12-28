@@ -221,6 +221,8 @@ struct H264Blocks<N: H264Number>: ~Copyable {
         _ = show(layout.height)
         frame = nil
     }
+    /// Leaves a picture that nobody else needs.
+    mutating func leave() { for _ in 0..<layout.count { frame!.add(N.band([], Motion())) }; frame = nil }
     /// Gives away the bands that are complete with the first rows of pixels.
     mutating func show(_ rows: Int) -> Bool {
         let before = bandsOut

@@ -122,17 +122,20 @@ public struct FilmWriter: Sendable {
     public init(width: Int, height: Int) { self.width = width; self.height = height }
 
     /// What one picture is written from.
-    fileprivate struct Job: Sendable { let picture: FilmPicture, scale: Int, before: Frame?, number: Int, keyNumber: Int, frame: Frame, written: Written }
+    fileprivate struct Job: Sendable { let picture: FilmNumbers, step: Plan.Step, base: Double, written: Written
+        /// Pictures between two others are done much faster than those, and would only wait for them.
+        var isReady: Bool { let o = step.order; return o.after.map { [$0, o.before!].allSatisfy { $0.count == $0.layout.count } } ?? true }
+    }
     fileprivate final class Written: Sendable {
         final class Bytes: Sendable { let all: [UInt8]; init(_ a: [UInt8]) { all = a } }
         let bytes = AtomicLazyReference<Bytes>()
     }
 
-    /// Writes all pictures that `next` gives away until there are none, on several cores.
+    /// Writes all pictures that `wanted` gives away until there are none, on several cores.
     /// - Parameters:
     ///   - workers: How many pictures are in work at once.
-    ///   - next: Is given the number of the picture that is wanted.
-    public func write(workers: Int = 8, _ next: (Int) async throws -> FilmPicture?) async throws -> (track: MovieTrack, data: [UInt8]) {
+    ///   - wanted: Is given the number of the picture that is wanted, which come one after the other.
+    public func write(workers: Int = 8, _ wanted: (Int) async throws -> FilmPicture?) async throws -> (track: MovieTrack, data: [UInt8]) {
         // Rates such as 29.97 are exact only in units of 1001.
         let isOdd = (picturesPerSecond * 1.001 - (picturesPerSecond * 1.001).rounded()).magnitude < 0.0005 && picturesPerSecond != picturesPerSecond.rounded()
         let units = isOdd ? 1001 : 1000, count = isOdd ? Int((picturesPerSecond * 1.001).rounded()) * 1000 : Int((picturesPerSecond * 1000).rounded())
@@ -140,35 +143,46 @@ public struct FilmWriter: Sendable {
         colors.primaries = 1; colors.transfer = 1; colors.matrix = 1
         guard width > 0, height > 0, width & 1 == 0, height & 1 == 0, width <= 8192, height <= 8192, count > 0 else { throw MediaError.unsupported }
         var track = MovieTrack(), data: [UInt8] = []
-        let first = try await next(0)
+        let first = try await wanted(0)
         if case .decoded(let d)? = first?.content { colors = d.colors }
-        let heads = try H264Heads(width: width, height: height, rate: (count, units), colors: colors), queue = WorkQueue<Job>()
+        let heads = try H264Heads(width: width, height: height, rate: (count, units), colors: colors), queue = WorkQueue<Job> { $0.isReady }
         track.kind = .picture; track.codec = "avc1"; track.configuration = heads.configuration; track.scale = count
         track.size = SIMD2(width, height); track.shownSize = SIMD2(Double(width), Double(height))
         try await withThrowingDiscardingTaskGroup { group in
             for _ in 0..<max(workers, 1) { group.addTask { await Self.work(heads, queue) } }
             do {
-                var rate = Rate(self), waiting: [Job] = [], before: Frame?, picture = first, i = 0, sinceKey = 0
+                var rate = Rate(self), plan = Plan(heads.filmRead.layout, keyDistance: keyDistance), waiting: [Job] = []
+                var ahead = Lookahead(workers: workers), next = [first].compactMap { $0 }, count = next.count, isMore = first != nil, isComing = false
+                let looks = WorkQueue<[Lookahead.One]>()
                 while !Task.isCancelled {
-                    if let p = picture {
-                        guard p.width == width, p.height == height else { throw MediaError.unsupported }
-                        let isKey = sinceKey == 0, frame = Frame(heads.filmRead.layout, number: Int32(truncatingIfNeeded: i), order: i)
-                        let j = Job(picture: p, scale: rate.scale(isKey: isKey), before: isKey ? nil : before, number: sinceKey, keyNumber: i / max(keyDistance, 1), frame: frame, written: Written())
-                        waiting.append(j); await queue.add(j)
-                        before = frame; i += 1; sinceKey = (sinceKey + 1) % max(keyDistance, 1)
+                    // The next few are looked at while others are written.
+                    if isMore, !isComing {
+                        while next.count < Lookahead.most, let p = try await wanted(count) { next.append(p); count += 1 }
+                        guard next.allSatisfy({ $0.width == width && $0.height == height }) else { throw MediaError.unsupported }
+                        isMore = next.count == Lookahead.most; isComing = !next.isEmpty
+                        if isComing { group.addTask { [next, latest = ahead.latest] in await looks.add(Lookahead.look(at: next, after: latest, workers: workers)) } }
+                        next = []
+                    }
+                    if isComing, ahead.all.count < Lookahead.most * 2 { ahead.add(await looks.next() ?? []); isComing = false; continue }
+                    if !ahead.all.isEmpty {
+                        let from = plan.count, isKey = plan.isKey(ahead.isCut(scale: rate.scale)), n = isKey ? 1 : await ahead.group(plan.left, scale: rate.scale)
+                        rate.plan(n, isKey: isKey, ahead)
+                        for s in plan.next(n, isKey: isKey, ahead) {
+                            let j = Job(picture: ahead.all[s.place - from].numbers, step: s, base: rate.scale, written: Written())
+                            waiting.append(j); await queue.add(j)
+                        }
+                        ahead.remove(n)
                     }
                     if waiting.isEmpty { break }
-                    if picture == nil || waiting.count > max(workers, 1) {
+                    while waiting.count > (ahead.all.isEmpty && !isMore ? 0 : workers > 1 ? workers * 4 : 1) {
                         let j = waiting.removeFirst()
-                        await j.frame.wait(for: j.frame.layout.count - 1)
+                        await j.step.frame.wait(for: heads.filmRead.layout.count - 1)
                         guard let b = j.written.bytes.load()?.all else { throw MediaError.damaged }
-                        let isKey = j.before == nil, time = track.samples.count * units
-                        track.samples.append(MovieSample(offset: data.count, size: b.count + 4, time: time, shown: time, duration: units, isKey: isKey))
+                        track.samples.append(MovieSample(offset: data.count, size: b.count + 4, time: track.samples.count * units, shown: j.step.place * units, duration: units, isKey: j.step.kind == .key))
                         for k in 0..<4 { data.append(UInt8(truncatingIfNeeded: b.count >> (24 - 8 * k))) }
                         data += b
-                        rate.add(b.count * 8, isKey: isKey, scale: j.scale)
+                        rate.add(b.count * 8)
                     }
-                    if picture != nil { picture = try await next(i) }
                 }
             } catch { await queue.close(); throw error }
             await queue.close()
@@ -178,30 +192,128 @@ public struct FilmWriter: Sendable {
     @concurrent private static func work(_ heads: H264Heads, _ queue: WorkQueue<Job>) async {
         let writer = Home(H264Writer(heads))
         while let j = await queue.next() {
-            await writer.value.write(FilmNumbers(j.picture), scale: j.scale, before: j.before, number: j.number, keyNumber: j.keyNumber, into: j.frame) { _ = j.written.bytes.storeIfNil(Written.Bytes($0)) }
+            let s = min(max(Int((j.base + j.step.kind.coarser).rounded()), 1), 51)
+            await writer.value.write(j.picture, scale: s, j.step.order, into: j.step.frame) { _ = j.written.bytes.storeIfNil(Written.Bytes($0)) }
+        }
+    }
+
+    /// What a picture is for.
+    fileprivate enum Kind {
+        /// It stands for itself, or is made from one before, or from one before and one after it, and others from it, or none.
+        case key, next, middle, between
+        /// How much coarser than others a picture is. The more are made from it, the finer it is.
+        var coarser: Double { switch self { case .key: -1; case .next: 0; case .middle: 0; case .between: 1 } }
+    }
+    /// Decides which pictures are made from which others, and which are written first.
+    fileprivate struct Plan {
+        struct Step { let place: Int, kind: Kind, order: H264Order, frame: Frame }
+        private struct Kept { let place: Int, number: Int, span: Int, frame: Frame }
+        private let layout: PictureLayout, distance: Int
+        /// How many pictures are planned, and which of those others can still be made from.
+        private(set) var count = 0
+        private var kept: [Kept] = [], key = 0, keys = 0, number = 0
+
+        init(_ l: PictureLayout, keyDistance: Int) { layout = l; distance = max(keyDistance, 1) }
+
+        /// How many pictures can follow until one has to stand for itself, and whether the next one does.
+        /// - Parameter isCut: Whether it shows something else than the one before. If that happens all the time, it isn't worth it.
+        var left: Int { distance - (count - key) }
+        func isKey(_ isCut: Bool) -> Bool { count == 0 || left == 0 || isCut && count - key >= 10 }
+        /// Plans the next `n` pictures, in the order in which they are written.
+        mutating func next(_ n: Int, isKey: Bool, _ ahead: Lookahead) -> [Step] {
+            if isKey {
+                if count > 0 { keys += 1 }
+                key = count; number = 1; count += 1
+                let f = Frame(layout, number: Int32(truncatingIfNeeded: key), order: 0)
+                kept = [Kept(place: key, number: 0, span: 0, frame: f)]
+                return [Step(place: key, kind: .key, order: H264Order(worth: ahead.worth(0), keyNumber: keys), frame: f)]
+            }
+            let last = count - 1, end = last + n
+            var parts = [(place: end, before: last, after: last, kind: Kind.next)]
+            Self.split(last, end, &parts)
+            count = end + 1
+            // How far nearly all blocks have moved up or down.
+            let far = ahead.moved(n - 1, since: -1).map { Int($0.y.magnitude) }.sorted(), reach = far.isEmpty ? 0 : far[far.count * 99 / 100]
+            return parts.indices.map { i in
+                let p = parts[i], isBetween = p.after > p.place, before = kept.first { $0.place == p.before }!, after = kept.first { $0.place == p.after }!
+                var o = H264Order(before: before.frame, after: isBetween ? after.frame : nil, isReference: p.kind != .between, number: number, shown: p.place - key)
+                let from = isBetween ? after : before
+                if from.span > 0 { o.pace = SIMD2(p.place - p.before, isBetween ? p.place - p.after : 0) &* 256 / from.span }
+                o.ways = [ahead.moved(p.place - last - 1, since: p.before - last - 1), isBetween ? ahead.moved(p.place - last - 1, since: p.after - last - 1) : []]
+                o.reach = min(max(reach >> (isBetween ? 1 : 0) + 24, 44), 240)
+                if !isBetween { o.worth = ahead.worth(n - 1) }
+                if !isBetween, kept.last!.place != p.before { o.way = number - before.number }
+                let f = Frame(layout, number: Int32(truncatingIfNeeded: p.place), order: o.shown * 2)
+                if o.isReference {
+                    let isNeeded = { (k: Kept) in k.place == end || parts[(i + 1)...].contains { $0.before == k.place || $0.after == k.place } }
+                    o.dropped = kept.filter { !isNeeded($0) }.map { number - $0.number }
+                    kept.removeAll { !isNeeded($0) }
+                    kept.append(Kept(place: p.place, number: number, span: p.place - p.before, frame: f)); number += 1
+                }
+                return Step(place: p.place, kind: p.kind, order: o, frame: f)
+            }
+        }
+        /// What is between two pictures: the middle first, from which what is on both sides is made as well.
+        private static func split(_ a: Int, _ b: Int, _ parts: inout [(place: Int, before: Int, after: Int, kind: Kind)]) {
+            guard b - a > 1 else { return }
+            if b - a == 3 { for i in 1...2 { parts.append((a + i, a, b, .between)) }; return }
+            let m = (a + b) / 2
+            parts.append((m, a, b, b - a > 2 ? .middle : .between))
+            split(a, m, &parts); split(m, b, &parts)
         }
     }
 
     /// Decides how coarse pictures have to be.
     private struct Rate {
+        /// Pictures that were planned together: what they seemed to take, how coarse they are, and how many aren't done and what the others took.
+        private struct Open { let effort: Double, scale: Double, isKey: Bool; var left: Int, bits = 0.0 }
+        /// How many bits an effort of 1 takes, for each scale, as a power of 2. That often isn't a straight line: from some scale on, there is noise.
+        private struct Law {
+            var all: [Double]
+            init(_ first: Double) { all = (0...51).map { first - Double($0) / 6 } }
+            func bits(_ effort: Double, _ scale: Double) -> Double { let i = min(max(Int(scale), 0), 50), part = scale - Double(i); return effort * Maths.exp2(all[i] * (1 - part) + all[i + 1] * part) }
+            /// Learns what was found, for scales near that one too.
+            mutating func learn(_ effort: Double, _ scale: Double, _ bits: Double) {
+                guard effort > 0 else { return }
+                let i = Int(scale.rounded()), change = min(max(Maths.log2(max(bits, 1) / self.bits(effort, scale)), -4), 4) * 0.7
+                for k in all.indices { all[k] += change * max(1 - Double(abs(k - i)) / 10, 0) }
+                // Coarser ones never take more.
+                for k in (0..<i).reversed() { all[k] = max(all[k], all[k + 1] + 0.05) }
+                for k in i + 1..<max(all.count, i + 1) { all[k] = min(all[k], all[k - 1] - 0.05) }
+            }
+        }
+
         private let bits: Double?, distance: Double
-        /// How coarse pictures are, and how many bits those that are done have too many.
-        private var scale: Double, debt = 0.0, mean = 0.0
+        /// How coarse pictures are.
+        private(set) var scale: Double
+        /// How many bits those that are done have too many, and what pictures take that stand for themselves, and others.
+        private var debt = 0.0, laws = [Law(2.6), Law(1.6)], open: [Open] = [], keyEffort = 0.0, isFirst = true
 
         init(_ w: FilmWriter) {
-            scale = 44 - 30 * min(max(w.quality, 0), 1); distance = Double(max(w.keyDistance, 1))
+            scale = 44 - 30 * min(max(w.quality, 0), 1)
             bits = w.bitsPerSecond.map { Double($0) / max(w.picturesPerSecond, 1) }
+            distance = Double(min(max(w.keyDistance, 1), 60))
         }
-        /// Pictures that stand for themselves are finer, as others are made from them.
-        func scale(isKey: Bool) -> Int { min(max(Int((isKey ? scale - 3 : scale).rounded()), 1), 51) }
-        mutating func add(_ n: Int, isKey: Bool, scale s: Int) {
+        /// The next `n` pictures are begun.
+        mutating func plan(_ n: Int, isKey: Bool, _ ahead: Lookahead) {
             guard let bits else { return }
-            debt += Double(n) - bits
-            // How many bits it would have taken as it is now. Six steps coarser is about half as many.
-            let now = Double(n) * Maths.exp2((Double(s) - scale) / 6) / (isKey ? 4 : 1)
-            mean = mean == 0 ? now : mean * 0.8 + now * 0.2
-            let wanted = max(bits - debt / 30, bits / 4), step = 6 * Maths.log2(max(mean, 1) / wanted)
-            scale = min(max(scale + min(max(step * 0.3, -1), 1), 8), 50)
+            if isKey { keyEffort = ahead.effort(0..<1, isKey: true) }
+            let next = (isKey ? 1 : 0)..<ahead.all.count, mean = next.isEmpty ? 0 : ahead.effort(next) / Double(next.count)
+            // What is on its way will take about what it seemed to.
+            let owed = debt + open.reduce(0) { $0 + max(laws[$1.isKey ? 0 : 1].bits($1.effort, $1.scale) - $1.bits, 0) }, wanted = min(max(bits - owed / 60, bits / 3), bits * 1.5)
+            var now = 8.0
+            while now < 50, laws[0].bits(keyEffort, now) / distance + laws[1].bits(mean, now) > wanted { now += 0.25 }
+            scale = isFirst ? now : scale + min(max((now - scale) * 0.5, -2), 3)
+            isFirst = false; debt -= bits * Double(n)
+            open.append(Open(effort: isKey ? keyEffort : ahead.effort(0..<n), scale: scale, isKey: isKey, left: n))
+        }
+        /// The next picture is done, and took `n` bits.
+        mutating func add(_ n: Int) {
+            guard bits != nil else { return }
+            debt += Double(n); open[0].bits += Double(n); open[0].left -= 1
+            if open[0].left > 0 { return }
+            let o = open.removeFirst()
+            laws[o.isKey ? 0 : 1].learn(o.effort, o.scale, o.bits)
         }
     }
 }

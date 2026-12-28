@@ -46,11 +46,14 @@ extension FilmJob { var frame: Frame { switch self { case .h264(let j): j.frame;
 /// Hands out what there is to do, the first first. So nobody waits for a picture that nobody makes.
 actor WorkQueue<Job: Sendable> {
     private var jobs: [Job] = [], waiting: [CheckedContinuation<Job?, Never>] = [], isClosed = false
-    func add(_ j: Job) { if waiting.isEmpty { jobs.append(j) } else { waiting.removeFirst().resume(returning: j) } }
-    func next() async -> Job? {
-        if !jobs.isEmpty { return jobs.removeFirst() }
-        return isClosed ? nil : await withCheckedContinuation { waiting.append($0) }
-    }
+    /// Whether something can be begun. What can't is asked again when more is wanted, which is when something else is done.
+    private let isReady: @Sendable (Job) -> Bool
+
+    init(isReady: @escaping @Sendable (Job) -> Bool = { _ in true }) { self.isReady = isReady }
+
+    func add(_ j: Job) { jobs.append(j); serve() }
+    func next() async -> Job? { isClosed ? nil : await withCheckedContinuation { waiting.append($0); serve() } }
+    private func serve() { while !waiting.isEmpty, let i = jobs.firstIndex(where: isReady) { waiting.removeFirst().resume(returning: jobs.remove(at: i)) } }
     /// Says that nothing follows. What nobody has begun is left out.
     func close() { isClosed = true; jobs = []; for w in waiting { w.resume(returning: nil) }; waiting = [] }
 }

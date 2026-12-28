@@ -72,6 +72,7 @@ On an M4 Pro with 12 cores:
 |---|---|---|
 | 1920 by 1080, H.264, 10 Mbit/s | 129 pictures a second on one core, 969 on all | FFmpeg, in assembly: 233 and 1478 |
 | The same with 44 Mbit/s | 50 and 403 | 74 and 588 |
+| 1920 by 1080, H.264, 0.7 Mbit/s with 8 bits, and with 10 bits and colours as in 4:2:0, 4:2:2 and 4:4:4 | 364 on one core, and 274, 235 and 191 | |
 | 1920 by 1080, interlaced H.264, 9 Mbit/s | 175 and 840 | 550 and 1670 |
 | 1920 by 1080, H.265, 2 Mbit/s | 167 and 846 | 399 and 1734 |
 | 1920 by 1080, VP9, 6 Mbit/s | 159 and 725 | 330 and 1316 |
@@ -90,15 +91,28 @@ Many pictures of a film are made at once. Each follows the ones it is made from 
 
 | | swift-media | Others |
 |---|---|---|
-| 1920 by 1080, H.264, quality 0.6 | 107 pictures a second on one core, 330 on all; 515 kB for 4 seconds, 39.8 dB | x264 superfast, in assembly: 842 kB for 39.4 dB; veryfast: 678 kB for 39.0 dB, at 810 to 1000 a second |
+| 1920 by 1080, H.264, quality 0.6 | 92 pictures a second on one core, 450 on all | x264 veryfast, in assembly: 165 and 895 |
 | 12 minutes of AAC, 128 kbit/s | 0.21 s | AudioToolbox: 3.7 s; FFmpeg: 6.6 s |
 | 12 minutes of FLAC | 1.27 s on one core, 0.40 s on all, 64.5 MB | flac: 1.0 s |
 
-That is one clip and a few pieces of music. With much detail x264 veryfast needs about half of the bits, since it also has pictures between two others, which ours hasn't yet. FLAC files are between 1.2 % smaller and 0.2 % larger than those of flac's usual setting. Sound in AAC has the same amount of noise everywhere against what is heard, by a simple model of the ear. For three pieces of music at 128 kbit/s, 13 to 17 % of it is above what that model lets pass, against 21 to 33 % with the other two. For sharp clicks in faint hiss it is the other way round, 63 against 30 and 57 %. Nobody has compared them by listening.
+Films are written with pictures that are made from those on both sides. Pictures of half the size are looked at first, to see how many of them belong together, where something else begins, and which blocks later ones are made from. How many bits that takes for the same quality, against x264 with the presets veryfast and superfast, for 120 pictures of each and four qualities:
+
+| | veryfast: PSNR, SSIM | superfast: PSNR, SSIM |
+|---|---|---|
+| Colours that flow slowly | 14 % less, 13 % less | 38 % less, 37 % less |
+| Rocks from above, with noise | 12 % less, 14 % less | 25 % less, 24 % less |
+| The same, passing fast in all directions | 72 % less, 73 % less | 76 % less, 76 % less |
+| Six scenes of 13 to 29 pictures | 9 % less, 8 % less | 31 % less, 34 % less |
+| A test picture, drawn | 7 % more, 10 % more | 9 % less, 10 % less |
+| Zooming into a fractal | 3 % more, 15 % more | 3 % less, 3 % more |
+
+These are only a few clips, three of them made for this. x264 is used as it comes, with `psy-rd`, which is meant to look better and measures worse. Its slower presets need fewer bits than these.
+
+FLAC files are between 1.2 % smaller and 0.2 % larger than those of flac's usual setting. Sound in AAC has the same amount of noise everywhere against what is heard, by a simple model of the ear. For three pieces of music at 128 kbit/s, 13 to 17 % of it is above what that model lets pass, against 21 to 33 % with the other two. For sharp clicks in faint hiss it is the other way round, 63 against 30 and 57 %. Nobody has compared them by listening.
 
 ## What is missing
 
-More than 10 bits in H.265, or colours for every pixel or every other one, VP9 with colours for every pixel or every other one, AV1 and AVIF with colours for every pixel or every other one, the upper half of HE-AAC, pictures between two others in films that are written, and writing anything but H.264, AAC, FLAC and WAV.
+More than 10 bits in H.265, or colours for every pixel or every other one, VP9 with colours for every pixel or every other one, AV1 and AVIF with colours for every pixel or every other one, the upper half of HE-AAC, and writing anything but H.264, AAC, FLAC and WAV.
 
 ## Patents
 

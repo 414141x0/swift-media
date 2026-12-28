@@ -66,6 +66,18 @@ struct WritingTests {
         }
         #expect(n == 20)
     }
+    @Test func picturesAreMadeFromThoseOnBothSides() async throws {
+        // Something else is shown from the 20th picture on.
+        let scenes = (0..<40).map { FilmPicture(pixels: Self.scene($0 < 20 ? 160 : 96, $0 < 20 ? 96 : 160, $0), width: 160, height: 96) }
+        var files: [[UInt8]] = []
+        for workers in [1, 3, 8] {
+            let (track, data) = try await FilmWriter(width: 160, height: 96).write(workers: workers) { $0 < 40 ? scenes[$0] : nil }
+            #expect(track.samples.map(\.shown).sorted() == (0..<40).map { $0 * track.samples[0].duration } && track.samples.map(\.shown) != track.samples.map(\.time))
+            #expect(track.samples.filter(\.isKey).map(\.shown) == [0, 20 * track.samples[0].duration])
+            files.append(data)
+        }
+        #expect(files[0] == files[1] && files[0] == files[2])
+    }
     @Test func filmsKeepToTheirRate() async throws {
         var film = FilmWriter(width: 320, height: 240)
         film.bitsPerSecond = 300_000

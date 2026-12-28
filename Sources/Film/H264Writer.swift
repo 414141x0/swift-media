@@ -18,8 +18,8 @@ struct H264Heads: Sendable {
         // High profile, in which nothing is shown in two halves.
         b.put(100, 8); b.put(0, 8); b.put(level, 8); b.number(0)
         b.number(1); b.number(0); b.number(0); b.put(false); b.put(false)
-        // Eight bits for the number of a picture, and pictures are shown in the order in which they come.
-        b.number(4); b.number(2); b.number(1); b.put(false)
+        // Eight bits for the number of a picture, and for when it is shown. Others are made from the last four at most.
+        b.number(4); b.number(0); b.number(4); b.number(4); b.put(false)
         b.number(wide - 1); b.number(high - 1); b.put(true); b.put(true)
         let right = wide * 16 - width, below = high * 16 - height
         b.put(right + below > 0)
@@ -30,8 +30,8 @@ struct H264Heads: Sendable {
         // Half as many as there are, since each could have two halves.
         b.put(true); b.put(rate.units, 32); b.put(rate.count * 2, 32); b.put(true)
         b.put(false); b.put(false); b.put(false)
-        // None is shown later than one that comes after it.
-        b.put(true); b.put(true); b.number(0); b.number(0); b.number(11); b.number(11); b.number(0); b.number(1)
+        // Up to three come before one that is shown earlier.
+        b.put(true); b.put(true); b.number(0); b.number(0); b.number(11); b.number(11); b.number(3); b.number(4)
         b.put(true); b.align()
         var l = BitWriter()
         l.number(0); l.number(0); l.put(true); l.put(false); l.number(0); l.number(0); l.number(0); l.put(false); l.put(0, 2)
@@ -45,6 +45,24 @@ struct H264Heads: Sendable {
     var configuration: [UInt8] {
         [1, film[1], film[2], film[3], 0xFF, 0xE1, UInt8(film.count >> 8), UInt8(film.count & 255)] + film + [1, UInt8(look.count >> 8), UInt8(look.count & 255)] + look + [0xFD, 0xF8, 0xF8, 0]
     }
+}
+
+/// What a picture is made from, and what it is for.
+struct H264Order: Sendable {
+    /// The pictures that are shown before and after it. One with neither stands for itself.
+    var before: Frame?, after: Frame?
+    /// How the motion of `before`, or of `after` if there is one, goes on to here from each of them, in 256ths.
+    var pace = SIMD2<Int>.zero
+    /// How each block of 32 by 32 pixels has moved since both, as far as that is known, and how many rows farther down something can come from.
+    var ways: [[SIMD2<Int16>]] = [[], []], reach = 60
+    /// How much finer each block of 32 by 32 pixels is than usual, as more is made from it.
+    var worth: [Double] = []
+    /// Whether others are made from it.
+    var isReference = true
+    /// How many such came since the last picture that stands for itself, when it is shown after that, and how many of those there were.
+    var number = 0, shown = 0, keyNumber = 0
+    /// How many such pictures ago `before` was, unless it was the last one, and which ones aren't needed any more.
+    var way: Int?, dropped: [Int] = []
 }
 
 /// Makes one picture after the other smaller.
@@ -67,7 +85,9 @@ struct H264Writer: ~Copyable {
     /// Where each number of 8 by 8 is in the order in which they are written.
     private let order8: InlineArray<64, UInt8>
     /// How much the pixels can differ for a bit less, in 16ths.
-    private var price = 16
+    private var price = 0
+    /// How the motion of another picture goes on.
+    private var pace = SIMD2<Int>.zero, ways: [[V]] = [[], []], reach = 0
 
     init(_ h: H264Heads) {
         heads = h; wide = h.filmRead.wide; high = h.filmRead.high; layout = h.filmRead.layout; blocks = H264Blocks(h.filmRead)
@@ -79,49 +99,66 @@ struct H264Writer: ~Copyable {
 
     // MARK: - A picture
 
-    /// How far down motion can go. The rows of the picture before have to be there that far.
-    private static let farthestDown = 40, farthest = 160
+    /// How far motion can go. The rows of other pictures have to be there as far as it goes down.
+    private static let farthest = 240
 
     /// Writes a picture, and shows in `frame` what whoever reads it will see, as far as it is done. So the next one can be begun meanwhile.
-    /// - Parameters:
-    ///   - before: The picture that it is made from, or none if it stands for itself.
-    ///   - number: How many pictures came since the last one that does.
-    ///   - keyNumber: How many of those came before.
-    ///   - done: Is given the only unit that the picture has, before the last rows are shown.
-    mutating func write(_ p: borrowing FilmNumbers, scale s: Int, before: Frame?, number: Int, keyNumber: Int, into frame: Frame, _ done: ([UInt8]) -> Void) async {
-        isWhole = before == nil
-        var head = BitWriter()
-        head.number(0); head.number(isWhole ? 7 : 5); head.number(0); head.put(number & 255, 8)
-        if isWhole { head.number(keyNumber & 1); head.put(0, 2) } else { head.put(0, 3); head.number(0) }
-        head.signedNumber(s - heads.lookRead.scale); head.number(0); head.signedNumber(0); head.signedNumber(0)
-        head.align(with: 1)
-        begin(head.bytes, before, frame)
+    /// - Parameter done: Is given the only unit that the picture has, before the last rows are shown.
+    mutating func write(_ p: borrowing FilmNumbers, scale s: Int, _ order: H264Order, into frame: Frame, _ done: ([UInt8]) -> Void) async {
+        isWhole = order.before == nil; pace = order.pace; ways = order.ways; reach = order.reach
+        let name = Self.name(order), head = head(order, s)
+        begin(head, name, order, frame)
         scale = s
-        measure(p)
+        measure(p, order.worth)
         for y in 0..<high {
-            if let before { await before.wait(for: layout.band(y * 16 + 16 + Self.farthestDown + 3)) }
+            let k = layout.band(y * 16 + 16 + reach + 3)
+            if let f = order.before { await f.wait(for: k) }
+            if let f = order.after { await f.wait(for: k) }
             for _ in 0..<wide {
                 block(p)
                 out.end(blocks.at == wide * high - 1)
                 _ = blocks.advance()
             }
-            if blocks.settle(row: y) { await frame.ring() }
+            if order.isReference, blocks.settle(row: y) { await frame.ring() }
         }
-        done(Unit.bytes(head: isWhole ? 0x65 : 0x61, head.bytes + out.bytes))
-        blocks.finish()
+        done(Unit.bytes(head: name, head + out.bytes))
+        if order.isReference { blocks.finish() } else { blocks.leave() }
         await frame.ring()
     }
+    private static func name(_ o: H264Order) -> UInt8 { o.before == nil ? 0x65 : o.isReference ? 0x61 : 0x01 }
+    /// What a picture says about itself.
+    private func head(_ o: H264Order, _ s: Int) -> [UInt8] {
+        var h = BitWriter()
+        h.number(0); h.number(isWhole ? 7 : o.after == nil ? 5 : 6); h.number(0); h.put(o.number & 255, 8)
+        if isWhole { h.number(o.keyNumber & 1) }
+        h.put(o.shown * 2 & 255, 8)
+        if o.after != nil {
+            // Motion that isn't said is like what is around, and both lists begin with the nearest picture.
+            h.put(true); h.put(0, 3)
+        } else if !isWhole {
+            h.put(false); h.put(o.way != nil)
+            if let w = o.way { h.number(0); h.number(w - 1); h.number(3) }
+        }
+        if isWhole { h.put(0, 2) } else if o.isReference {
+            h.put(!o.dropped.isEmpty)
+            if !o.dropped.isEmpty { for d in o.dropped { h.number(1); h.number(d - 1) }; h.number(0) }
+        }
+        if !isWhole { h.number(0) }
+        h.signedNumber(s - heads.lookRead.scale); h.number(0); h.signedNumber(0); h.signedNumber(0)
+        h.align(with: 1)
+        return h.bytes
+    }
     /// Begins as one who reads it does.
-    private mutating func begin(_ head: [UInt8], _ before: Frame?, _ frame: Frame) {
-        let unit = Unit(Unit.bytes(head: isWhole ? 0x65 : 0x61, head).span.bytes, skip: 1)
+    private mutating func begin(_ head: [UInt8], _ name: UInt8, _ order: H264Order, _ frame: Frame) {
+        let unit = Unit(Unit.bytes(head: name, head).span.bytes, skip: 1)
         var bits = FilmBits(unit.data)
         guard let part = try? H264Part(&bits, unit.head, [heads.filmRead], [heads.lookRead]) else { preconditionFailure("What is written can be read") }
-        blocks.begin(frame, isReference: true)
-        blocks.begin(H264Slice(unit: unit, position: bits.position, part: part, look: heads.lookRead, lists: [before.map { [Reference(frame: $0, isLong: false)] } ?? [], []]), orders: .zero)
+        blocks.begin(frame, isReference: order.isReference)
+        blocks.begin(H264Slice(unit: unit, position: bits.position, part: part, look: heads.lookRead, lists: [order.before, order.after].map { $0.map { [Reference(frame: $0, isLong: false)] } ?? [] }), orders: .zero)
         out = ArithmeticWriter(blocks.reader)
     }
     /// Errors are seen first where little happens. Such places get finer steps, and busy ones coarser ones.
-    private mutating func measure(_ p: borrowing FilmNumbers) {
+    private mutating func measure(_ p: borrowing FilmNumbers, _ worth: [Double]) {
         let d = p.y.span.bytes, one = B(repeating: 1), row = wide * 16
         var sum = 0.0, all = [Double](repeating: 0, count: finer.count)
         for b in finer.indices {
@@ -131,7 +168,7 @@ struct H264Writer: ~Copyable {
             all[b] = Maths.log2(Double(Int(q.wrappedSum()) - t * t >> 8 + 64)); sum += all[b]
         }
         let mean = sum / Double(max(finer.count, 1))
-        for b in finer.indices { finer[b] = Int(min(max((all[b] - mean) * 0.7, -8), 8).rounded()) }
+        for b in finer.indices { finer[b] = Int(min(max(all[b] - mean, -10), 10).rounded() - (worth.isEmpty ? 0 : worth[b / wide / 2 * ((wide + 1) / 2) + b % wide / 2].rounded())) }
     }
 
     // MARK: - A block
@@ -141,7 +178,7 @@ struct H264Writer: ~Copyable {
         for r in 0..<16 { bright[r] = Blocks.load(y, at &+ r &* row) }
         for r in 0..<8 { colors[r] = B(lowHalf: u.load(fromByteOffset: half &+ r &* row / 2, as: SIMD8<UInt8>.self), highHalf: v.load(fromByteOffset: half &+ r &* row / 2, as: SIMD8<UInt8>.self)) }
         let s = min(max(scale + finer[blocks.at], 1), 51)
-        if inter.scale != s {
+        if inter.scale != s || price == 0 {
             let c = Int(H264Tables.colorScale[s])
             intra = Steps(s, isIntra: true); inter = Steps(s, isIntra: false); colorIntra = Steps(c, isIntra: true); colorInter = Steps(c, isIntra: false)
             price = max(Int(Maths.exp2(Double(s) / 6 - 2) * 16), 8)
@@ -156,6 +193,7 @@ struct H264Writer: ~Copyable {
         blocks.skip(); blocks.move()
         let usual = blocks.v[cell(0, 0)]
         if fit(isFinal: false) == 0 { skip(true); blocks.lastChange = 0; return }
+        if blocks.isTwo { between(); return }
         blocks.beginMotion(); blocks.flags[at] = 0
         for i in 0..<16 { blocks.change[cell(i & 3, i >> 2)] = .zero }
         let found = search(usual)
@@ -173,13 +211,13 @@ struct H264Writer: ~Copyable {
         skip(false)
         out.bit(14, 0)
         switch found.shape {
-        case 0: out.bit(15, 0); out.bit(16, 0); change(0, 0, 4, 4, 0)
-        case 1: out.bit(15, 1); out.bit(17, 1); change(0, 0, 4, 2, 1); change(0, 2, 4, 2, 1)
-        case 2: out.bit(15, 1); out.bit(17, 0); change(0, 0, 2, 4, 2); change(2, 0, 2, 4, 2)
+        case 0: out.bit(15, 0); out.bit(16, 0); change(0, 0, 0, 4, 4, 0)
+        case 1: out.bit(15, 1); out.bit(17, 1); change(0, 0, 0, 4, 2, 1); change(0, 0, 2, 4, 2, 1)
+        case 2: out.bit(15, 1); out.bit(17, 0); change(0, 0, 0, 2, 4, 2); change(0, 2, 0, 2, 4, 2)
         default:
             out.bit(15, 0); out.bit(16, 1)
             for _ in 0..<4 { out.bit(21, 1) }
-            for q in 0..<4 { change((q & 1) * 2, q & 2, 2, 2, 0) }
+            for q in 0..<4 { change(0, (q & 1) * 2, q & 2, 2, 2, 0) }
         }
         blocks.keepMotion()
         write(parts: parts)
@@ -193,7 +231,140 @@ struct H264Writer: ~Copyable {
     }
     private mutating func skip(_ isSkipped: Bool) {
         let c = (blocks.hasLeft && blocks.kinds[blocks.leftAt] != .skipped ? 1 : 0) + (blocks.hasTop && blocks.kinds[blocks.topAt] != .skipped ? 1 : 0)
-        out.bit(11 + c, isSkipped ? 1 : 0)
+        out.bit((blocks.isTwo ? 24 : 11) + c, isSkipped ? 1 : 0)
+    }
+
+    // MARK: - A block between two pictures
+
+    /// Which of both pictures each quarter of a block comes from: 1 for the earlier one, 2 for the later one, 3 for the mean of both, and 0 if
+    /// that isn't said, nor how it moved. `shape` is 0 for one piece, 1 and 2 for two halves, and 3 for quarters.
+    private struct Between { var cost = 0, shape = 0, uses = InlineArray<4, Int>(repeating: 0), motion = InlineArray<8, V>(repeating: .zero) }
+
+    /// Writes a block that has more to say than nothing.
+    private mutating func between() {
+        let at = blocks.at
+        let found = searchBetween()
+        if found.cost > 24 * price, alone(limit: found.cost) { return }
+        // As who reads it finds out.
+        blocks.kinds[at] = .moved; blocks.flags[at] = 0
+        blocks.beginMotion()
+        for i in 0..<16 { blocks.change[cell(i & 3, i >> 2)] = .zero }
+        var open = 0
+        for q in 0..<4 where found.uses[q] == 0 { open |= 1 << q }
+        blocks.directs[at] = UInt8(open)
+        if open != 0 { blocks.direct(open) }
+        for q in 0..<4 where found.uses[q] != 0 { for l in 0..<2 { let isUsed = found.uses[q] >> l & 1 == 1; blocks.fill(l, (q & 1) * 2, q & 2, 2, 2, isUsed ? found.motion[l * 4 + q] : .zero, isUsed ? 0 : -1) } }
+        if open == 0, found.shape == 0 { blocks.flags[at] = 16 }
+        blocks.move()
+        let parts = fit(isFinal: true)
+        if parts == 0, open == 15 {
+            blocks.begin(); blocks.skip()
+            skip(true); blocks.lastChange = 0
+            return
+        }
+        skip(false)
+        writeKind(found, open)
+        if open == 15 { blocks.flags[at] |= 32 } else {
+            for l in 0..<2 {
+                @inline(__always) func isUsed(_ q: Int) -> Bool { found.uses[q] >> l & 1 == 1 }
+                switch found.shape {
+                case 0: if isUsed(0) { change(l, 0, 0, 4, 4, 0) }
+                case 1: for q in [0, 2] where isUsed(q) { change(l, 0, q, 4, 2, 1) }
+                case 2: for q in [0, 1] where isUsed(q) { change(l, q * 2, 0, 2, 4, 2) }
+                default: for q in 0..<4 where isUsed(q) { change(l, (q & 1) * 2, q & 2, 2, 2, 0) }
+                }
+            }
+        }
+        blocks.keepMotion()
+        write(parts: parts)
+        if parts & 15 != 0 { writeEights() }
+        rest(parts, -1)
+    }
+    /// Says how a block is cut, and where its pieces come from.
+    private mutating func writeKind(_ b: Between, _ open: Int) {
+        writeIsOpen(open == 15)
+        if open == 15 { return }
+        let first = b.uses[0], second = b.uses[b.shape == 1 ? 2 : 1]
+        if b.shape == 0, first < 3 { out.bit(30, 0); out.bit(32, first - 1); return }
+        out.bit(30, 1)
+        @inline(__always) func put(_ v: Int, _ n: Int) { for k in 0..<n { out.bit(k == 0 ? 31 : 32, v >> (n - 1 - k) & 1) } }
+        if b.shape == 0 { put(0, 4) } else if b.shape == 3 {
+            put(15, 4)
+            for q in 0..<4 {
+                let u = b.uses[q]
+                out.bit(36, u > 0 ? 1 : 0)
+                if u == 0 { continue }
+                out.bit(37, u == 3 ? 1 : 0)
+                if u < 3 { out.bit(39, u - 1) } else { out.bit(38, 0); out.bit(39, 0); out.bit(39, 0) }
+            }
+        } else {
+            // Which pairs come first follows no rule.
+            let pairs: InlineArray<9, Int> = [4, 8, 12, 10, 6, 14, 16, 18, 20], v = pairs[(first - 1) * 3 + second - 1] + b.shape - 1
+            if v < 11 { put(v - 3, 4) } else if v == 11 { put(14, 4) } else { put(v + 4, 5) }
+        }
+    }
+    /// Whether nothing is said of where a block comes from.
+    private mutating func writeIsOpen(_ isOpen: Bool) {
+        @inline(__always) func says(_ has: Bool, _ at: Int) -> Int { has && blocks.kinds[at] != .skipped && blocks.flags[at] & 32 == 0 ? 1 : 0 }
+        out.bit(27 + says(blocks.hasLeft, blocks.leftAt) + says(blocks.hasTop, blocks.topAt), isOpen ? 0 : 1)
+    }
+    /// Finds where a block comes from. What is guessed if nothing is said of that is in the picture.
+    private mutating func searchBetween() -> Between {
+        let all = B(repeating: 255)
+        load(blocks.planes[0], layout.start + blocks.y * 16 * layout.stride + blocks.x * 16, layout.stride)
+        var best = Between(cost: Blocks.effort(guess, bright, 16, all) + price >> 4)
+        let open = guess
+        blocks.beginMotion()
+        var target = bright, sides = InlineArray<2, (cost: Int, v: V)>(repeating: (0, .zero)), near = InlineArray<2, InlineArray<8, V>>(repeating: InlineArray(repeating: .zero))
+        for l in 0..<2 {
+            let k = l << 6
+            near[l][1] = blocks.guess(l, 0, 0, 0, 4, 0); near[l][2] = blocks.v[k + cell(-1, 0)]; near[l][3] = blocks.v[k + cell(0, -1)]; near[l][4] = blocks.v[k + cell(4, -1)]; near[l][5] = before(l); near[l][6] = way(l)
+            sides[l] = search(l, &target, 0, 0, 4, near[l])
+        }
+        func attempt(_ cost: Int, _ use: Int, _ a: V, _ b: V, _ best: inout Between) {
+            if cost < best.cost { best = Between(cost: cost, shape: 0, uses: InlineArray(repeating: use), motion: InlineArray { $0 < 4 ? a : b }) }
+        }
+        attempt(sides[0].cost + (3 * price) >> 4, 1, sides[0].v, .zero, &best); attempt(sides[1].cost + (3 * price) >> 4, 2, .zero, sides[1].v, &best)
+        let two = both(&target, 0, 0, 4, sides[0].v, sides[1].v)
+        attempt(two + (5 * price) >> 4, 3, sides[0].v, sides[1].v, &best)
+        guard best.cost > 40 * price else { return best }
+        // The same for each quarter.
+        var parts = Between(cost: 6 * price >> 4, shape: 3)
+        let half = B(lowHalf: SIMD8(repeating: 255), highHalf: .zero)
+        for l in 0..<2 { near[l][0] = sides[l].v }
+        for q in 0..<4 {
+            let i = (q & 1) * 2, j = q & 2
+            var still = Rows(repeating: .zero)
+            for r in 0..<8 {
+                target[r] = B(lowHalf: i == 0 ? bright[j * 4 + r].lowHalf : bright[j * 4 + r].highHalf, highHalf: .zero)
+                still[r] = B(lowHalf: i == 0 ? open[j * 4 + r].lowHalf : open[j * 4 + r].highHalf, highHalf: .zero)
+            }
+            var cost = Blocks.effort(still, target, 8, half) + price >> 4, use = 0, a = V.zero, b = V.zero
+            for l in 0..<2 {
+                near[l][1] = blocks.v[l << 6 + cell(i - 1, j)]; near[l][2] = blocks.v[l << 6 + cell(i, j - 1)]
+                sides[l] = search(l, &target, i, j, 2, near[l])
+                let c = sides[l].cost + (3 * price) >> 4
+                if c < cost { cost = c; use = l + 1; if l == 0 { a = sides[l].v } else { a = .zero; b = sides[l].v } }
+            }
+            let two = both(&target, i, j, 2, sides[0].v, sides[1].v), c = two + (5 * price) >> 4
+            if c < cost { cost = c; use = 3; a = sides[0].v; b = sides[1].v }
+            parts.cost += cost; parts.uses[q] = use; parts.motion[q] = a; parts.motion[4 + q] = b
+            if parts.cost >= best.cost { return best }
+            for l in 0..<2 { let isUsed = use >> l & 1 == 1; blocks.fill(l, i, j, 2, 2, isUsed ? l == 0 ? a : b : .zero, isUsed ? 0 : -1) }
+        }
+        @inline(__always) func isSame(_ p: Int, _ q: Int) -> Bool { parts.uses[p] == parts.uses[q] && parts.uses[p] > 0 && parts.motion[p] == parts.motion[q] && parts.motion[4 + p] == parts.motion[4 + q] }
+        parts.shape = isSame(0, 1) && isSame(2, 3) ? 1 : isSame(0, 2) && isSame(1, 3) ? 2 : 3
+        return parts
+    }
+    /// What a piece takes that is the mean of both pictures.
+    private mutating func both(_ target: inout Rows, _ i: Int, _ j: Int, _ w: Int, _ a: V, _ b: V) -> Int {
+        let px = blocks.x * 16 + i * 4, py = blocks.y * 16 + j * 4, size = w * 4, mask = w == 4 ? B(repeating: 255) : B(lowHalf: SIMD8(repeating: 255), highHalf: .zero)
+        let usual = (blocks.guess(0, 0, i, j, w, 0), blocks.guess(1, 0, i, j, w, 0)), stride = layout.stride
+        var other = Rows(repeating: .zero)
+        do { let (k, at) = blocks.place(0, 0, px, py, a, size); Self.fetch(blocks.pixels[k], at, stride, Int(a.x) & 3, Int(a.y) & 3, size, &guess) }
+        do { let (k, at) = blocks.place(64, 0, px, py, b, size); Self.fetch(blocks.pixels[k], at, stride, Int(b.x) & 3, Int(b.y) & 3, size, &other) }
+        Blocks.mix(&guess, &other, size)
+        return Blocks.effort(guess, target, size, mask) + ((bits(a &- usual.0) + bits(b &- usual.1)) * price) >> 4
     }
 
     // MARK: - Motion
@@ -207,14 +378,11 @@ struct H264Writer: ~Copyable {
     }
     /// Finds where a block came from, in one piece or cut into halves or quarters.
     private mutating func search(_ usual: V) -> Found {
-        let row = wide * 4, first = blocks.y * 4 * row + blocks.x * 4
-        var near = InlineArray<7, V>(repeating: .zero)
+        var near = InlineArray<8, V>(repeating: .zero)
         near[1] = usual; near[2] = blocks.v[cell(-1, 0)]; near[3] = blocks.v[cell(0, -1)]; near[4] = blocks.v[cell(4, -1)]; near[5] = blocks.guess(0, 0, 0, 0, 4, 0)
-        // Things go on as they did.
-        let k = layout.band(blocks.y * 16)
-        near[6] = blocks.lists[0][0].frame.band(k).motion.vectors[first - k * layout.high / 4 * row]
+        near[6] = before(0); near[7] = way(0)
         var target = bright
-        let whole = search(&target, 0, 0, 4, near)
+        let whole = search(0, &target, 0, 0, 4, near)
         var f = Found(cost: whole.cost, shape: 0, motion: InlineArray(repeating: whole.v))
         guard whole.cost > 40 * price else { return f }
         var parts = InlineArray<4, V>(repeating: .zero), cost = 6 * price
@@ -223,7 +391,7 @@ struct H264Writer: ~Copyable {
             let i = (q & 1) * 2, j = q & 2
             for r in 0..<8 { target[r] = B(lowHalf: i == 0 ? bright[j * 4 + r].lowHalf : bright[j * 4 + r].highHalf, highHalf: .zero) }
             near[1] = blocks.v[cell(i - 1, j)]; near[2] = blocks.v[cell(i, j - 1)]
-            let one = search(&target, i, j, 2, near)
+            let one = search(0, &target, i, j, 2, near)
             parts[q] = one.v; cost += one.cost
             if cost >= whole.cost { return f }
             blocks.fill(0, i, j, 2, 2, one.v, 0)
@@ -232,20 +400,29 @@ struct H264Writer: ~Copyable {
         f.shape = parts[0] == parts[1] && parts[2] == parts[3] ? 1 : parts[0] == parts[2] && parts[1] == parts[3] ? 2 : 3
         return f
     }
+    /// How a block has moved if things go on as they did in another picture.
+    private func before(_ l: Int) -> V {
+        let row = wide * 4, k = layout.band(blocks.y * 16), m = blocks.lists[blocks.isTwo ? 1 : 0][0].frame.band(k).motion.vectors[(blocks.y * 4 - k * layout.high / 4) * row + blocks.x * 4]
+        return V(Int16(truncatingIfNeeded: (Int(m.x) * pace[l] + 128) >> 8), Int16(truncatingIfNeeded: (Int(m.y) * pace[l] + 128) >> 8))
+    }
+    /// How it has moved in the smaller pictures that were looked at first.
+    private func way(_ l: Int) -> V { ways[l].isEmpty ? .zero : ways[l][blocks.y / 2 * ((wide + 1) / 2) + blocks.x / 2] &<< 2 }
     /// The same for one piece: first by whole pixels, then by halves and quarters.
-    /// - Parameter near: Where it could have come from.
-    private mutating func search(_ target: inout Rows, _ i: Int, _ j: Int, _ w: Int, _ near: InlineArray<7, V>) -> (cost: Int, v: V) {
-        let usual = blocks.guess(0, 0, i, j, w, 0), px = blocks.x * 16 + i * 4, py = blocks.y * 16 + j * 4, size = w * 4
+    /// - Parameters:
+    ///   - l: Which picture is searched: 0 for the earlier one, 1 for the later one.
+    ///   - near: Where it could have come from.
+    private mutating func search(_ l: Int, _ target: inout Rows, _ i: Int, _ j: Int, _ w: Int, _ near: InlineArray<8, V>) -> (cost: Int, v: V) {
+        let list = l << 6, usual = blocks.guess(l, 0, i, j, w, 0), px = blocks.x * 16 + i * 4, py = blocks.y * 16 + j * 4, size = w * 4
         let low = V(Int16(max(-px - size - 4, -Self.farthest)), Int16(max(-py - size - 4, -Self.farthest)))
-        let high = V(Int16(min(layout.width - px + 4, Self.farthest)), Int16(min(layout.height - py + 4, Self.farthestDown)))
+        let high = V(Int16(min(layout.width - px + 4, Self.farthest)), Int16(min(layout.height - py + 4, reach)))
         var best = V.zero, cost = Int.max
         @inline(__always) func attempt(_ m: V, _ w: inout Self, _ target: borrowing Rows) {
             let m = m.clamped(lowerBound: low, upperBound: high), quarters = m &<< 2
-            let (k, at) = w.blocks.place(0, 0, px, py, quarters, size)
+            let (k, at) = w.blocks.place(list, 0, px, py, quarters, size)
             let c = Self.difference(w.blocks.pixels[k], at, w.layout.stride, target, size) &+ (w.bits(quarters &- usual) &* w.price) &>> 4
             if c < cost { cost = c; best = m }
         }
-        for k in 0..<7 where k == 0 || near[k] != near[k - 1] { attempt((near[k] &+ 2) &>> 2, &self, target) }
+        for k in 0..<8 where k == 0 || near[k] != near[k - 1] { attempt((near[k] &+ 2) &>> 2, &self, target) }
         let wide: InlineArray<6, V> = [V(-2, 0), V(2, 0), V(-1, -2), V(1, -2), V(-1, 2), V(1, 2)], narrow: InlineArray<4, V> = [V(-1, 0), V(1, 0), V(0, -1), V(0, 1)]
         for _ in 0..<(w == 4 ? 16 : 4) {
             let from = best
@@ -259,7 +436,7 @@ struct H264Writer: ~Copyable {
         best = best &<< 2; cost = .max
         let mask = w == 4 ? B(repeating: 255) : B(lowHalf: SIMD8(repeating: 255), highHalf: .zero)
         @inline(__always) func attemptBetween(_ m: V, _ w: inout Self, _ target: borrowing Rows) {
-            let (k, at) = w.blocks.place(0, 0, px, py, m, size)
+            let (k, at) = w.blocks.place(list, 0, px, py, m, size)
             Self.fetch(w.blocks.pixels[k], at, w.layout.stride, Int(m.x) & 3, Int(m.y) & 3, size, &w.guess)
             let c = Blocks.effort(w.guess, target, size, mask) &+ (w.bits(m &- usual) &* w.price) &>> 4
             if c < cost { cost = c; best = m }
@@ -285,11 +462,11 @@ struct H264Writer: ~Copyable {
         return Int(s.wrappedSum())
     }
     /// How the motion of a piece differs from what is expected.
-    private mutating func change(_ i: Int, _ j: Int, _ w: Int, _ h: Int, _ shape: Int) {
-        let g = blocks.guess(0, 0, i, j, w, shape), m = blocks.v[cell(i, j) & 127] &- g, a = blocks.change[cell(i - 1, j) & 63], b = blocks.change[cell(i, j - 1) & 63]
-        var size = SIMD4<UInt8>.zero
+    private mutating func change(_ l: Int, _ i: Int, _ j: Int, _ w: Int, _ h: Int, _ shape: Int) {
+        let g = blocks.guess(l, 0, i, j, w, shape), m = blocks.v[(l << 6 + cell(i, j)) & 127] &- g, a = blocks.change[cell(i - 1, j) & 63], b = blocks.change[cell(i, j - 1) & 63]
+        var size = SIMD2<UInt8>.zero
         for k in 0..<2 {
-            let sum = Int(a[k]) + Int(b[k]), base = k == 0 ? 40 : 47, n = Int(m[k].magnitude)
+            let sum = Int(a[l * 2 + k]) + Int(b[l * 2 + k]), base = k == 0 ? 40 : 47, n = Int(m[k].magnitude)
             out.bit(base + (sum > 2 ? 1 : 0) + (sum > 32 ? 1 : 0), n > 0 ? 1 : 0)
             if n == 0 { continue }
             for e in 1..<min(n, 9) { out.bit(base + min(e + 2, 6), 1) }
@@ -297,7 +474,7 @@ struct H264Writer: ~Copyable {
             out.even(m[k] < 0 ? 1 : 0)
             size[k] = UInt8(min(n, 127))
         }
-        for r in j..<j + h { for q in i..<i + w { blocks.change[cell(q, r) & 63] = size } }
+        for r in j..<j + h { for q in i..<i + w { let c = cell(q, r) & 63; blocks.change[c][l * 2] = size[0]; blocks.change[c][l * 2 + 1] = size[1] } }
     }
 
     // MARK: - From around a block
@@ -571,7 +748,11 @@ struct H264Writer: ~Copyable {
 
     private mutating func write(kind: Int) {
         let base: Int, s: Int
-        if isWhole {
+        if blocks.isTwo {
+            base = 32; s = 0
+            writeIsOpen(false)
+            out.bit(30, 1); out.bit(31, 1); out.bit(32, 1); out.bit(32, 0); out.bit(32, 1); out.bit(32, kind > 0 ? 1 : 0)
+        } else if isWhole {
             func isOther(_ has: Bool, _ at: Int) -> Int { has && blocks.kinds[at] != .small && blocks.kinds[at] != .middle ? 1 : 0 }
             base = 5; s = 1
             out.bit(3 + isOther(blocks.hasLeft, blocks.leftAt) + isOther(blocks.hasTop, blocks.topAt), kind > 0 ? 1 : 0)

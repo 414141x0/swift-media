@@ -13,8 +13,8 @@ let package = Package(
         .library(name: "Film", targets: ["Film"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/414141x0/swift-parallel.git", .upToNextMinor(from: "0.1.1")),
-        .package(url: "https://github.com/414141x0/swift-simd.git", .upToNextMinor(from: "0.5.0")),
+        .package(url: "https://github.com/414141x0/swift-parallel.git", .upToNextMinor(from: "0.2.0")),
+        .package(url: "https://github.com/414141x0/swift-simd.git", .upToNextMinor(from: "0.6.0")),
     ],
     targets: [
         .target(name: "MediaBits", swiftSettings: settings),

@@ -7,21 +7,27 @@ import _Concurrency
 
 /// Decodes the pictures of a film in the order in which they are shown.
 public struct FilmReader: ~Copyable {
-    private let data: [UInt8]
+    private var window: MediaWindow
     /// Where the film comes from, unless a file has nothing else in it.
     public let track: MovieTrack?
     private var decoder: FilmDecoder
     /// What is decoded at once, if there is no track.
     private let units: [Range<Int>]
     private var maker = FilmMaker()
-    private var nextSample = 0, from = Int.min, shown = 0
+    private var samples: MovieSamples?, nextUnit = 0, isEnd = false, from = Int.min, shown = 0
 
     /// - Parameters:
     ///   - data: The whole file.
     ///   - track: The film that is wanted. Without it, that is the first one, or all of a file that has nothing but one in it.
-    public init(_ data: [UInt8], _ track: MovieTrack? = nil) throws(MediaError) {
+    public init(_ data: [UInt8], _ track: MovieTrack? = nil) throws(MediaError) { try self.init(MediaSource(data), track) }
+    /// Reads each picture when it is its turn. Only a film that is in no file with tracks is read as a whole.
+    /// - Parameters:
+    ///   - source: The file.
+    ///   - track: The film that is wanted, as above.
+    public init(_ source: MediaSource, _ track: MovieTrack? = nil) throws(MediaError) {
         var track = track, decoder = FilmDecoder(), units: [Range<Int>] = []
-        if track == nil, Movie.canRead(data.span) { track = try Self.first(data) }
+        var window = MediaWindow(source)
+        if track == nil, Movie.canRead(source[0..<64].span) { track = try Self.first(source) }
         if let track {
             switch track.codec {
             case "avc1", "avc3": decoder.h264 = try H264Decoder(configuration: track.configuration.span.bytes)
@@ -32,21 +38,26 @@ public struct FilmReader: ~Copyable {
             default: throw .unsupported
             }
         } else {
+            let data = source.bytes
+            window = MediaWindow(MediaSource(data))
             guard data.count > 5, data[0] == 0, data[1] == 0, data[2] == 1 || data[2] == 0 && data[3] == 1 else { throw .unsupported }
             units = Unit.ranges(data.span.bytes, size: 0)
             // The first unit of the newer kind says so with two bytes that the older one never has.
             if let u = units.first, u.count > 2, [0x40, 0x42, 0x44, 0x46, 0x4E].contains(data[u.lowerBound]), data[u.lowerBound + 1] & 0xF8 == 0 { decoder.hevc = HEVCDecoder() } else { decoder.h264 = H264Decoder() }
         }
-        self.data = data; self.track = track; self.units = units; self.decoder = decoder
+        self.window = window; self.track = track; samples = track.map { MovieSamples($0, in: source) }; self.units = units; self.decoder = decoder
     }
-    private static func first(_ data: [UInt8]) throws(MediaError) -> MovieTrack {
-        guard let t = try Movie(data.span).tracks.first(where: { $0.kind == .picture }) else { throw .unsupported }
+    private static func first(_ source: MediaSource) throws(MediaError) -> MovieTrack {
+        guard let t = try Movie(source, samples: .later).tracks.first(where: { $0.kind == .picture }) else { throw .unsupported }
         return t
     }
-    /// Goes on with the picture that is seen at a time, in units of the track. A film without one can only begin again.
-    public mutating func seek(to time: Int) {
+    /// Goes on with another picture. A film without a track can only begin again.
+    /// - Parameters:
+    ///   - time: In units of the track.
+    ///   - place: Whether it is the picture that begins then, the one that is seen then, or one before it that is there faster.
+    public mutating func seek(to time: Int, _ place: MovieSamples.Place = .from) {
         decoder.restart()
-        nextSample = track?.key(before: time) ?? 0; from = time; shown = 0
+        from = samples?.seek(to: time, place) ?? time; nextUnit = 0; isEnd = false; shown = 0
     }
     /// The next picture, or nothing at the end.
     public mutating func next() throws(MediaError) -> Picture? {
@@ -109,17 +120,17 @@ public struct FilmReader: ~Copyable {
     }
     /// Reads what comes next. Returns false at the end.
     private mutating func readOn() throws(MediaError) -> Bool {
-        let count = track?.samples.count ?? units.count
-        if nextSample > count { return false }
-        defer { nextSample += 1 }
-        if nextSample == count { decoder.end(); return true }
-        guard let track else {
-            try decoder.decode(unit: units[nextSample], of: data)
+        if isEnd { return false }
+        if samples == nil, nextUnit < units.count {
+            let (data, r) = window.take(units[nextUnit])
+            nextUnit += 1
+            try decoder.decode(unit: r, of: data)
             return true
         }
-        let s = track.samples[nextSample]
-        guard s.offset >= 0, s.size >= 0, s.offset + s.size <= data.count else { return true }
-        try decoder.decode(s.offset..<s.offset + s.size, of: data, time: s.shown)
+        guard let s = samples?.next() else { isEnd = true; decoder.end(); return true }
+        guard s.offset >= 0, s.size >= 0, s.offset <= window.source.count - s.size else { return true }
+        let (data, r) = window.take(s.offset..<s.offset + s.size)
+        if r.count == s.size { try decoder.decode(r, of: data, time: s.shown) }
         return true
     }
 }

@@ -179,8 +179,31 @@ extension StillTests {
         while try film.next() != nil { n += 1 }
         #expect(n == 20)
     }
+    /// A film that is read when it is its turn, from a place that gives a little at a time, is the same as one that is there as a whole.
+    @Test(arguments: ["later-vorbis.mkv", "later-opus.mkv", "high.mp4", "main.mp4", "vp9.webm", "av1.webm", "tone.m4a", "tone.webm", "tone.caf", "tone.wav"]) func `pieces are the same as all`(_ name: String) throws {
+        let d = try file(name), pieces = MediaSource(count: d.count) { Array(d[$0]) }
+        let all = try? Movie(d), later = try? Movie(pieces, samples: .later)
+        for (a, b) in zip(all?.tracks ?? [], later?.tracks ?? []) {
+            #expect(a.captions(in: d) == b.captions(in: pieces))
+            #expect(a.samples == b.withSamples(in: pieces).samples)
+        }
+        if name.hasPrefix("later") { #expect(all?.tracks.contains { $0.captions(in: d).map(\.start) == [1, 4.5, 9] } == true) }
+        if let a = try? SoundFile(d) {
+            let b = try SoundFile(pieces), whole = a.samples().values, begin = b.samples(0..<4000).values, at = a.count / 2, middle = b.samples(at..<at + 2000).values
+            #expect(abs(a.count - b.count) < a.rate / 20)
+            #expect(begin == Array(whole.prefix(4000 * a.channels)))
+            #expect(zip(middle, whole[(at * a.channels)...]).allSatisfy { abs($0 - $1) < 0.02 })
+        }
+        guard let track = later?.tracks.first(where: { $0.kind == .picture }) else { return }
+        var f = try FilmReader(d), g = try FilmReader(pieces, track)
+        for t in [0, 0.7, 0.1] {
+            let place = Int(t * track.duration * Double(track.scale))
+            f.seek(to: place); g.seek(to: place)
+            for _ in 0..<4 { let a = try f.next().map(FilmTests.content), b = try g.next().map(FilmTests.content); #expect(a == b) }
+        }
+    }
     /// Whatever is wrong with a file, it is refused or shows something, and nothing stops.
-    @Test(arguments: ["tone.mp3", "tone.m4a", "tone.flac", "tone-alac.m4a", "tone.caf", "tone.aiff", "tone.ogg", "tone.oga", "tone.opus", "tone.webm", "high.mp4", "base.264", "pairs.264", "fields.264", "ten.264", "wide.264", "full.264", "exact.264", "main.mp4", "fine.265", "vp8.webm", "vp9.webm", "vp9fine.webm", "av1.webm", "av1fine.mkv", "turned.heic", "clear.avif"])
+    @Test(arguments: ["tone.mp3", "tone.m4a", "tone.flac", "tone-alac.m4a", "tone.caf", "tone.aiff", "tone.ogg", "tone.oga", "tone.opus", "tone.webm", "later-vorbis.mkv", "later-opus.mkv", "high.mp4", "base.264", "pairs.264", "fields.264", "ten.264", "wide.264", "full.264", "exact.264", "main.mp4", "fine.265", "vp8.webm", "vp9.webm", "vp9fine.webm", "av1.webm", "av1fine.mkv", "turned.heic", "clear.avif"])
     func `damaged files do no harm`(_ name: String) async throws {
         let whole = try file(name)
         var x: UInt64 = 0x9E37_79B9_7F4A_7C15
@@ -189,10 +212,11 @@ extension StillTests {
             var d = whole
             for _ in 0...random(10) { d[round % 3 == 0 ? random(min(400, d.count)) : random(d.count)] = UInt8(random(256)) }
             if round % 4 == 0 { d.removeLast(random(d.count / 2)) }
-            if let s = try? SoundFile(d) { _ = s.samples(0..<min(s.count, 20000)) }
+            if let s = try? SoundFile(d) { _ = s.samples(0..<min(s.count, 20000)); if s.count > 9000 { _ = s.samples(s.count / 2..<s.count / 2 + 3000) } }
+            if let m = try? Movie(MediaSource(d), samples: .later) { for t in m.tracks { _ = t.captions(in: d) } }
             if Still.canRead(d.span) { _ = try? Still(d).pixels() } else if var f = try? FilmReader(d) {
                 var one: [[Int]] = [], many: [[Int]] = []
-                for _ in 0..<40 { if let p = try? f.next() { one.append(FilmTests.content(p)) } }
+                for _ in 0..<70 { if let p = try? f.next() { one.append(FilmTests.content(p)) } }
                 f.seek(to: .min)
                 try? await f.forEach(workers: 4) { many.append(FilmTests.content($0)); return true }
                 #expect(one.isEmpty || f.track == nil || one.suffix(many.count) == many.suffix(one.count))

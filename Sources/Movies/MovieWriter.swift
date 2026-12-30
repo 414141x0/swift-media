@@ -4,10 +4,10 @@
 /// Makes a file of tracks, which can be new ones or those of other files: nothing is coded again.
 ///
 ///     var writer = MovieWriter()
-///     for t in try Movie(old.span).tracks where t.language == "eng" { writer.add(t, from: old) }
+///     for t in try Movie(old).tracks where t.language == "eng" { writer.add(t, from: old) }
 ///     let new = writer.file()
 public struct MovieWriter: Sendable {
-    private var tracks: [(track: MovieTrack, data: [UInt8])] = []
+    private var tracks: [(track: MovieTrack, source: MediaSource)] = []
     /// Titles, names and such, by the name that the format has for them, such as `©nam` or `©ART`.
     public var titles: [(name: FourLetters, text: String)] = []
     /// The picture of an album, as a JPEG or PNG file.
@@ -15,7 +15,8 @@ public struct MovieWriter: Sendable {
     public init() {}
 
     /// - Parameter data: Where the samples of the track are.
-    public mutating func add(_ track: MovieTrack, from data: [UInt8]) { tracks.append((track, data)) }
+    public mutating func add(_ track: MovieTrack, from data: [UInt8]) { add(track, from: MediaSource(data)) }
+    public mutating func add(_ track: MovieTrack, from source: MediaSource) { tracks.append((track, source)) }
 
     /// Some samples of a track that are next to each other.
     private struct Chunk { var track: Int, samples: Range<Int>, start: Double, offset = 0 }
@@ -49,7 +50,12 @@ public struct MovieWriter: Sendable {
         if isLong { out.put(1, 4); out.name("mdat"); out.put(size + 16, 8) } else { out.put(size + 8, 4); out.name("mdat") }
         for c in chunks {
             let t = tracks[c.track]
-            for s in t.track.samples[c.samples] { out.bytes += t.data[s.offset..<s.offset + s.size] }
+            for s in t.track.samples[c.samples] {
+                let part = t.source[s.offset..<s.offset + s.size]
+                out.bytes += part
+                // What is missing leaves a gap, and nothing after it moves.
+                if part.count < s.size { out.zeros(s.size - part.count) }
+            }
         }
         return out.bytes
     }

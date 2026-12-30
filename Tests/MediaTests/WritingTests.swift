@@ -56,7 +56,7 @@ struct WritingTests {
         var movie = MovieWriter()
         movie.titles = [("©nam", "Boxes")]
         movie.add(track, from: data)
-        let file = movie.file(), back = try Movie(file.span)
+        let file = movie.file(), back = try Movie(file)
         #expect(back.titles.first?.text == "Boxes" && back.tracks[0].samples.count == 20 && back.tracks[0].size == SIMD2(w, h))
         var reader = try FilmReader(file), n = 0
         while let p = try reader.next() {
@@ -85,10 +85,10 @@ struct WritingTests {
         #expect(150_000..<450_000 ~= data.count * 8 / 5, "\(data.count * 8 / 5)")
     }
     @Test(arguments: ["high.mp4", "main.mp4", "tone.m4a", "tone-alac.m4a", "av1.webm"]) func tracksCanMoveToAnotherFile(_ name: String) throws {
-        let old = try file(name), a = try Movie(old.span)
+        let old = try file(name), a = try Movie(old)
         var w = MovieWriter()
         for t in a.tracks { w.add(t, from: old) }
-        let new = w.file(), b = try Movie(new.span)
+        let new = w.file(), b = try Movie(new)
         #expect(a.tracks.count == b.tracks.count)
         for (s, t) in zip(a.tracks, b.tracks) {
             #expect(s.codec == t.codec && s.configuration == t.configuration && s.size == t.size && s.channels == t.channels && s.rate == t.rate && abs(s.duration - t.duration) < 0.002)

@@ -2,6 +2,7 @@
 // Sound that is written down as it is, in the files of Windows, Apple and NeXT.
 
 import MediaBits
+import Movies
 
 /// How a number for a sample is written.
 struct PlainFormat: Sendable, Equatable {
@@ -58,24 +59,27 @@ struct PlainFile {
     }
     init(_ rate: Int, _ channels: Int, _ start: Int, _ end: Int) { self.rate = rate; self.channels = channels; self.start = start; self.end = end }
     /// Nothing if it is another kind of file.
-    init?(_ d: RawSpan) throws(MediaError) {
-        guard d.byteCount >= 12 else { return nil }
-        switch d.load(fromByteOffset: 0, as: UInt32.self, .bigEndian) {
-        case 0x5249_4646, 0x5246_3634: guard d.load(fromByteOffset: 8, as: UInt32.self, .bigEndian) == 0x5741_5645 else { return nil }; try readWAV(d)
-        case 0x464F_524D: guard d.load(fromByteOffset: 8, as: UInt32.self, .bigEndian) & 0xFFFF_FF00 == 0x4149_4600 else { return nil }; try readAIFF(d)
-        case 0x2E73_6E64: try readAU(d)
+    init?(_ w: inout MediaWindow) throws(MediaError) {
+        guard w.source.count >= 12 else { return nil }
+        switch w.word(at: 0) {
+        case 0x5249_4646, 0x5246_3634: guard w.word(at: 8) == 0x5741_5645 else { return nil }; try readWAV(&w)
+        case 0x464F_524D: guard w.word(at: 8) & 0xFFFF_FF00 == 0x4149_4600 else { return nil }; try readAIFF(&w)
+        case 0x2E73_6E64: try readAU(&w)
         default: return nil
         }
         guard rate > 0, 1...64 ~= channels, format.bytes > 0 else { throw .damaged }
-        end = min(end, d.byteCount)
+        end = min(end, w.source.count)
         if start > end { throw .damaged }
     }
-    private mutating func readWAV(_ d: RawSpan) throws(MediaError) {
+    private mutating func readWAV(_ w: inout MediaWindow) throws(MediaError) {
         var i = 12, long: Int?
-        while i + 8 <= d.byteCount {
-            let name = d.load(fromByteOffset: i, as: UInt32.self, .bigEndian), n = Int(d.load(fromByteOffset: i + 4, as: UInt32.self, .littleEndian)), at = i + 8
+        while i + 8 <= w.source.count {
+            // The head of a chunk, and of what is in it all that can be of use. There, `at` is where that begins.
+            let (part, r) = w.take(i..<i + 64), d = part.span.bytes.extracting(r), at = 8
+            guard d.byteCount >= at else { break }
+            let name = d.load(fromByteOffset: 0, as: UInt32.self, .bigEndian), n = Int(d.load(fromByteOffset: 4, as: UInt32.self, .littleEndian))
             if name == 0x6473_3634, at + 16 <= d.byteCount { long = Int(truncatingIfNeeded: d.load(fromByteOffset: at + 8, as: UInt64.self, .littleEndian)) }
-            if name == 0x666D_7420, n >= 16, at + n <= d.byteCount {
+            if name == 0x666D_7420, n >= 16, at + min(n, 40) <= d.byteCount {
                 var kind = Int(d.load(fromByteOffset: at, as: UInt16.self, .littleEndian))
                 channels = Int(d.load(fromByteOffset: at + 2, as: UInt16.self, .littleEndian)); rate = Int(d.load(fromByteOffset: at + 4, as: UInt32.self, .littleEndian))
                 if kind == 0xFFFE, n >= 26 { kind = Int(d.load(fromByteOffset: at + 24, as: UInt16.self, .littleEndian)) }
@@ -91,18 +95,21 @@ struct PlainFile {
             }
             if name == 0x6461_7461 {
                 // A file that was cut off, or never closed, goes on until its end.
-                start = at; end = n == 0xFFFF_FFFF ? long.map { $0 < d.byteCount ? at + $0 : d.byteCount } ?? d.byteCount : at + n
+                start = i + at; end = n == 0xFFFF_FFFF ? long.map { $0 < w.source.count ? start + $0 : w.source.count } ?? w.source.count : start + n
                 return
             }
-            i = at + n + n & 1
+            i += at + n + n & 1
         }
         throw .short
     }
-    private mutating func readAIFF(_ d: RawSpan) throws(MediaError) {
+    private mutating func readAIFF(_ w: inout MediaWindow) throws(MediaError) {
         var i = 12
-        while i + 8 <= d.byteCount {
-            let name = d.load(fromByteOffset: i, as: UInt32.self, .bigEndian), n = Int(d.load(fromByteOffset: i + 4, as: UInt32.self, .bigEndian)), at = i + 8
-            if name == 0x434F_4D4D, n >= 18, at + n <= d.byteCount {
+        while i + 8 <= w.source.count {
+            // The head of a chunk, and of what is in it all that can be of use. There, `at` is where that begins.
+            let (part, r) = w.take(i..<i + 64), d = part.span.bytes.extracting(r), at = 8
+            guard d.byteCount >= at else { break }
+            let name = d.load(fromByteOffset: 0, as: UInt32.self, .bigEndian), n = Int(d.load(fromByteOffset: 4, as: UInt32.self, .bigEndian))
+            if name == 0x434F_4D4D, n >= 18, at + min(n, 22) <= d.byteCount {
                 channels = Int(d.load(fromByteOffset: at, as: UInt16.self, .bigEndian))
                 let bytes = (Int(d.load(fromByteOffset: at + 6, as: UInt16.self, .bigEndian)) + 7) / 8
                 // A number with 80 bits.
@@ -120,17 +127,18 @@ struct PlainFile {
                 }
                 if !(1...8 ~= format.bytes) || format.kind == .signed && format.bytes > 4 { throw .damaged }
             }
-            if name == 0x5353_4E44, at + 8 <= d.byteCount { start = at + 8 + Int(d.load(fromByteOffset: at, as: UInt32.self, .bigEndian)); end = at + n }
-            i = at + n + n & 1
+            if name == 0x5353_4E44, at + 8 <= d.byteCount { start = i + at + 8 + Int(d.load(fromByteOffset: at, as: UInt32.self, .bigEndian)); end = i + at + n }
+            i += at + n + n & 1
         }
         if end == 0 { throw .short }
     }
-    private mutating func readAU(_ d: RawSpan) throws(MediaError) {
+    private mutating func readAU(_ w: inout MediaWindow) throws(MediaError) {
+        let (part, r) = w.take(0..<24), d = part.span.bytes.extracting(r)
         guard d.byteCount >= 24 else { throw .short }
         start = Int(d.load(fromByteOffset: 4, as: UInt32.self, .bigEndian))
         let n = d.load(fromByteOffset: 8, as: UInt32.self, .bigEndian), kind = d.load(fromByteOffset: 12, as: UInt32.self, .bigEndian)
         rate = Int(d.load(fromByteOffset: 16, as: UInt32.self, .bigEndian)); channels = Int(d.load(fromByteOffset: 20, as: UInt32.self, .bigEndian))
-        end = n == .max ? d.byteCount : start + Int(n)
+        end = n == .max ? w.source.count : start + Int(n)
         switch kind {
         case 1: format = PlainFormat(kind: .muLaw, bytes: 1)
         case 2...5: format = PlainFormat(kind: .signed, bytes: Int(kind) - 1, isBig: true)

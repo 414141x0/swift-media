@@ -32,10 +32,11 @@ struct PackedSound {
     }
 
     /// Sound of a film, or of a file that has nothing else.
-    init(_ d: RawSpan, _ t: MovieTrack) throws(MediaError) {
+    init(_ source: MediaSource, _ t: MovieTrack) throws(MediaError) {
+        var w = MediaWindow(source, size: 4096)
         rate = t.rate; channels = t.channels; skip = max(t.start, 0)
         guard let first = t.samples.first, t.scale > 0 else { throw .short }
-        for s in t.samples where s.offset >= 0 && s.size >= 0 && s.offset + s.size <= d.byteCount { packets.starts.append(s.offset); packets.ends.append(s.offset + s.size); packets.firsts.append(s.time) }
+        for s in t.samples where s.offset >= 0 && s.size >= 0 && s.offset <= source.count - s.size { packets.starts.append(s.offset); packets.ends.append(s.offset + s.size); packets.firsts.append(s.time) }
         let end = t.samples.last.map { $0.time + $0.duration } ?? 0
         packets.firsts.append(end)
         packets.size = first.duration
@@ -49,7 +50,7 @@ struct PackedSound {
                 while i + 1 < packets.starts.count, packets.starts[i + 1] == e, e - a < 4096 * n { i += 1; e = packets.ends[i] }
                 // Some files say that a sample of one channel is as long as all are.
                 let bytes = t.samples[0].size * channels == n || t.samples[0].size == 1 ? (e - a) * (t.samples[0].size == 1 ? n : 1) : e - a
-                p.starts.append(a); p.ends.append(min(a + bytes, d.byteCount)); p.firsts.append(at)
+                p.starts.append(a); p.ends.append(min(a + bytes, source.count)); p.firsts.append(at)
                 at += bytes / n; p.size = max(p.size, bytes / n)
                 i += 1
             }
@@ -62,7 +63,7 @@ struct PackedSound {
             // Matroska files have it without boxes around it.
             let isBare = (t.configuration.first ?? 0) & 0xF8 != 0, (kind, settings) = isBare ? (0x40, try AACSettings(t.configuration.span.bytes)) : try Self.aac(t.configuration.span.bytes)
             if kind == 0x69 || kind == 0x6B || settings == nil && t.configuration.isEmpty {
-                guard let h = MPEGHeader(d, at: first.offset) else { throw .unsupported }
+                guard let h = MPEGHeader(&w, at: first.offset) else { throw .unsupported }
                 rate = h.rate; channels = h.channels; coding = .mpeg(channels: h.channels); format = .mpeg; packets.size = h.samples; packets.firsts = []
             } else {
                 guard let settings else { throw .unsupported }
@@ -71,17 +72,17 @@ struct PackedSound {
         case "vorb":
             let s = try VorbisSettings(packed: t.configuration.span.bytes)
             rate = s.rate; channels = s.channels; coding = .vorbis([(0, s)]); format = .vorbis
-            measure(d, 0, s, at: 0)
+            measure(&w, 0, s, at: 0)
         case "Opus":
             let c = t.configuration.span.bytes, s = try OpusSettings(c, isBox: c.byteCount < 8 || c.load(fromByteOffset: 0, as: UInt32.self, .bigEndian) != 0x4F70_7573)
             rate = 48000; channels = s.channels; coding = .opus([(0, s)]); format = .opus
             packets.size = 0
-            measure(0, at: 0) { opusLength(d.extracting($0), s) }
+            measure(0, at: 0) { let (bytes, r) = w.take($0); return opusLength(bytes.span.bytes.extracting(r), s) }
         case "alac": let s = try ALACSettings(t.configuration.span.bytes); rate = s.rate; channels = s.channels; coding = .alac(s); format = .alac; packets.size = s.size
         case "fLaC":
             let s = FLACSettings(Bits(t.configuration.span.bytes, at: 64 + 80))
             rate = s.rate; channels = s.channels; coding = .flac(s); format = .flac; packets.size = t.samples.reduce(0) { max($0, $1.duration) }
-        case ".mp3": guard let h = MPEGHeader(d, at: first.offset) else { throw .unsupported }; rate = h.rate; channels = h.channels; coding = .mpeg(channels: h.channels); format = .mpeg; packets.size = h.samples; packets.firsts = []
+        case ".mp3": guard let h = MPEGHeader(&w, at: first.offset) else { throw .unsupported }; rate = h.rate; channels = h.channels; coding = .mpeg(channels: h.channels); format = .mpeg; packets.size = h.samples; packets.firsts = []
         case "sowt": format = .plain; coding = .plain(PlainFormat(kind: .signed, bytes: 2)); coding = isPlain(PlainFormat(kind: .signed, bytes: 2))
         case "twos": format = .plain; let f = PlainFormat(kind: .signed, bytes: max(t.bits / 8, 1), isBig: true); coding = .plain(f); coding = isPlain(f)
         case "in24", "in32", "fl32", "fl64":
@@ -111,12 +112,12 @@ struct PackedSound {
         }
         packets.firsts.append(at)
     }
-    private mutating func measure(_ d: RawSpan, _ first: Int, _ s: VorbisSettings, at start: Int) {
+    private mutating func measure(_ w: inout MediaWindow, _ first: Int, _ s: VorbisSettings, at start: Int) {
         packets.size = s.long
         // Each ends in the middle of its block.
         var before = 0
         measure(first, at: start) {
-            let n = s.size(d.extracting($0)), l = before > 0 && n > 0 ? (before + n) / 2 : 0
+            let (bytes, r) = w.take($0), n = s.size(bytes.span.bytes.extracting(r)), l = before > 0 && n > 0 ? (before + n) / 2 : 0
             if n > 0 { before = n }
             return l
         }
@@ -124,6 +125,7 @@ struct PackedSound {
     /// Sound in an Ogg file, or several of the same kind one after the other.
     init(ogg f: OggFile) throws(MediaError) {
         let d = f.data.span.bytes
+        var w = MediaWindow(MediaSource(f.data))
         var vorbis: [(first: Int, settings: VorbisSettings)] = [], opus: [(first: Int, settings: OpusSettings)] = [], flac: FLACSettings?
         packets.firsts = [0]; coding = .vorbis([]); format = .vorbis
         for (k, start) in f.starts.enumerated() {
@@ -143,7 +145,7 @@ struct PackedSound {
                     let s = try VorbisSettings(head, setup: d.extracting(f.packets[start + 2]))
                     body += 1
                     guard opus.isEmpty, flac == nil, add(s.rate, s.channels, &self) else { continue }
-                    vorbis.append((from, s)); measure(d, from, s, at: begin)
+                    vorbis.append((from, s)); measure(&w, from, s, at: begin)
                 case 0x4F:
                     let s = try OpusSettings(head, isBox: false)
                     guard vorbis.isEmpty, flac == nil, add(48000, s.channels, &self) else { continue }
@@ -169,17 +171,20 @@ struct PackedSound {
     }
 
     /// Apple's own files, which can have sound of any kind. Nothing if it is another kind of file.
-    init?(caf d: RawSpan) throws(MediaError) {
-        guard d.byteCount > 12, d.load(fromByteOffset: 0, as: UInt32.self, .bigEndian) == 0x6361_6666 else { return nil }
+    init?(caf w: inout MediaWindow) throws(MediaError) {
+        let size = w.source.count
+        guard size > 12, w.word(at: 0) == 0x6361_6666 else { return nil }
         var i = 8, kind: FourLetters = "none", flags = 0, bytes = 0, bits = 0, cookie = 0..<0, table = 0..<0, start = 0, end = 0
-        while i + 12 <= d.byteCount {
-            let name = FourLetters(d.load(fromByteOffset: i, as: UInt32.self, .bigEndian)), n = Int(d.load(fromByteOffset: i + 4, as: Int64.self, .bigEndian)), at = i + 12
-            let last = n < 0 || n > d.byteCount - at ? d.byteCount : at + n
-            if name == "desc", last - at >= 32 {
-                let r = Double(bitPattern: d.load(fromByteOffset: at, as: UInt64.self, .bigEndian))
+        while i + 12 <= size {
+            let (part, r) = w.take(i..<min(i + 48, size)), d = part.span.bytes.extracting(r)
+            guard d.byteCount >= 12 else { break }
+            let name = FourLetters(d.load(fromByteOffset: 0, as: UInt32.self, .bigEndian)), n = Int(d.load(fromByteOffset: 4, as: Int64.self, .bigEndian)), at = i + 12
+            let last = n < 0 || n > size - at ? size : at + n
+            if name == "desc", last - at >= 32, d.byteCount >= 44 {
+                let r = Double(bitPattern: d.load(fromByteOffset: 12, as: UInt64.self, .bigEndian))
                 guard 1...1e6 ~= r else { throw .damaged }
                 rate = Int(r)
-                func word(_ k: Int) -> Int { Int(d.load(fromByteOffset: at + k, as: UInt32.self, .bigEndian)) }
+                func word(_ k: Int) -> Int { Int(d.load(fromByteOffset: 12 + k, as: UInt32.self, .bigEndian)) }
                 kind = FourLetters(UInt32(word(8))); flags = word(12); bytes = word(16); packets.size = word(20); channels = word(24); bits = word(28)
             } else if name == "kuki" { cookie = at..<last } else if name == "pakt" { table = at..<last } else if name == "data" { start = min(at + 4, last); end = last }
             i = last
@@ -193,16 +198,17 @@ struct PackedSound {
             return
         }
         guard packets.size > 0 else { throw .unsupported }
-        let set = d.extracting(cookie)
+        let settings = w.source[cookie], set = settings.span.bytes
         switch kind {
         case "aac ": guard let s = try Self.aac(set).settings else { throw .unsupported }; coding = .aac(s); format = .aac; channels = s.channels
         case "alac": let s = try ALACSettings(set); coding = .alac(s); format = .alac; channels = s.channels
-        case ".mp3", ".mp2", ".mp1": guard let h = MPEGHeader(d, at: start) else { throw .unsupported }; coding = .mpeg(channels: h.channels); channels = h.channels; format = .mpeg
+        case ".mp3", ".mp2", ".mp1": guard let h = MPEGHeader(&w, at: start) else { throw .unsupported }; coding = .mpeg(channels: h.channels); channels = h.channels; format = .mpeg
         default: throw .unsupported
         }
         var at = start
         if table.count >= 24 {
-            var b = Bits(d, at: table.lowerBound * 8)
+            let numbers = w.source[table]
+            var b = Bits(numbers.span.bytes)
             let n = b.take(32) << 32 | b.take(32), valid = b.take(32) << 32 | b.take(32)
             skip = b.take(32); b.skip(32)
             guard n >= 0, bytes > 0 || n <= table.count else { throw .damaged }
@@ -215,4 +221,88 @@ struct PackedSound {
             count = max(min(valid, packets.count * packets.size - skip), 0)
         } else { throw .unsupported }
     }
+}
+
+/// Finds the packets of a track some at a time, in a file that isn't looked through.
+struct LaterPackets: Sendable {
+    /// What the first ones say about all.
+    private(set) var first: PackedSound
+    private let source: MediaSource, track: MovieTrack
+    private var samples: MovieSamples
+    /// Which sample of the sound comes next.
+    private var position = 0
+    /// Where in the file the sound begins, and the time of its first sample there.
+    private var begin = 0, zero = 0
+    /// The packet before, for coders where each ends in the middle of the next.
+    private var last: MovieSample?
+
+    init(_ source: MediaSource, _ track: MovieTrack) throws(MediaError) {
+        self.source = source; self.track = track; samples = MovieSamples(track, in: source)
+        var some = track
+        some.samples = Self.take(&samples)
+        first = try PackedSound(source, some)
+        // The first packet of Vorbis has no sound yet.
+        begin = some.samples[0].offset; zero = some.samples[first.format == .vorbis && some.samples.count > 1 ? 1 : 0].time
+        first.count = max(Int(track.duration * Double(first.rate)), 0)
+        // It begins somewhere in the middle, so that no stream begins with a certain packet.
+        switch first.coding {
+        case .vorbis(let s): first.coding = .vorbis(s.map { (-1, $0.settings) })
+        case .opus(let s): first.coding = .opus(s.map { (-1, $0.settings) })
+        default: break
+        }
+    }
+    /// All of them.
+    func all() throws(MediaError) -> SoundFile { try SoundFile(source, track.withSamples(in: source)) }
+
+    private static func take(_ samples: inout MovieSamples) -> [MovieSample] {
+        var some: [MovieSample] = []
+        while some.count < 128, let s = samples.next() { some.append(s) }
+        // How long each is follows from when the next one begins, as far as nothing else says so.
+        for i in some.indices.dropLast() where some[i].duration == 0 { some[i].duration = max(some[i + 1].time - some[i].time, 0) }
+        if some.count > 1, some[some.count - 1].duration == 0 { some[some.count - 1].duration = some[some.count - 2].duration }
+        return some
+    }
+    /// The next ones, or nothing at the end.
+    mutating func next() -> Packets? {
+        var some = track
+        some.samples = Self.take(&samples)
+        guard let end = some.samples.last else { return nil }
+        if let last { some.samples.insert(last, at: 0) }
+        guard var p = try? PackedSound(source, some).packets, p.count > (last == nil ? 0 : 1) else { return nil }
+        if last != nil { p.starts.removeFirst(); p.ends.removeFirst(); p.firsts.removeFirst() }
+        if first.format == .vorbis { last = end }
+        let from = p.first(0)
+        p.firsts = (0...p.count).map { p.first($0) - from + position }
+        p.size = max(p.size, 1); p.before = position / p.size
+        position = p.first(p.count)
+        return p
+    }
+    /// Packets from some before a sample on, as many as are needed to be right when it comes.
+    mutating func packets(at sample: Int) -> Packets {
+        let scale = Double(track.scale) / Double(first.rate), early = first.rate / 2
+        var search = samples
+        search.seek(to: Int(Double(max(sample - early, 0)) * scale))
+        // Times are only as exact as the file has them. Packets begin where others end.
+        guard var s = search.next() else { return Packets(size: first.packets.size) }
+        let isAtStart = s.offset == begin
+        if first.format == .vorbis { last = nil; s = search.next() ?? s }
+        let grid = switch first.format { case .opus: 120; case .aac, .mpeg, .alac, .flac: max(first.packets.size, 1); default: 1 }
+        position = isAtStart ? 0 : max(Int((Double(s.time - zero) / scale / Double(grid)).rounded()) * grid, 0)
+        samples.seek(to: Int(Double(max(sample - early, 0)) * scale))
+        guard var all = next() else { return Packets(size: first.packets.size) }
+        while all.firsts[all.count] <= sample, let more = next() {
+            // What is far before it isn't needed.
+            if more.firsts[0] < sample - early { all = more; continue }
+            all.starts += more.starts; all.ends += more.ends; all.firsts.removeLast(); all.firsts += more.firsts; all.size = max(all.size, more.size)
+        }
+        return all
+    }
+}
+
+extension MediaWindow {
+    /// The number that four bytes are, or 0 behind the end.
+    mutating func word(at i: Int) -> UInt32 { let (bytes, r) = take(i..<i + 4); return r.count < 4 ? 0 : bytes.span.bytes.load(fromByteOffset: r.lowerBound, as: UInt32.self, .bigEndian) }
+}
+extension MPEGHeader {
+    init?(_ w: inout MediaWindow, at i: Int) { let (bytes, r) = w.take(i..<i + 4); self.init(bytes.span.bytes.extracting(r), at: 0) }
 }

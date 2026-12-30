@@ -14,20 +14,24 @@ public struct Caption: Sendable, Equatable {
 extension MovieTrack {
     /// Whether ``captions(in:)`` can read it.
     public var hasCaptions: Bool { kind == .text && ["tx3g", "text", "wvtt", "utf8"].contains(codec) }
-    /// All that the track says. `data` is the whole file.
-    public func captions(in data: borrowing Span<UInt8>) -> [Caption] {
+    /// All that the track says.
+    public func captions(in data: [UInt8]) -> [Caption] { captions(in: MediaSource(data)) }
+    /// All that the track says, of which each is read on its own.
+    public func captions(in source: MediaSource) -> [Caption] {
         guard hasCaptions, scale > 0 else { return [] }
-        let d = data.bytes
-        return samples.compactMap { s in
-            guard s.offset >= 0, s.size >= (codec == "utf8" ? 1 : 2), s.offset + s.size <= d.byteCount else { return nil }
+        var w = MediaWindow(source, size: 512)
+        return withSamples(in: source).samples.compactMap { s in
+            guard s.offset >= 0, s.size >= (codec == "utf8" ? 1 : 2), s.offset <= source.count - s.size else { return nil }
+            let (bytes, r) = w.take(s.offset..<s.offset + s.size), d = bytes.span.bytes
+            if r.count < s.size { return nil }
             var text: String
             if codec == "wvtt" {
-                let all = Box.all(d, s.offset..<s.offset + s.size).filter { $0.name == "vttc" }
+                let all = Box.all(d, r).filter { $0.name == "vttc" }
                 text = all.compactMap { c in c.boxes(d)["payl"].map { Caption.plain(String(decoding: d.array($0.start..<$0.end), as: UTF8.self)) } }.joined(separator: "\n")
             } else if codec == "utf8" {
-                text = Caption.plain(String(decoding: d.array(s.offset..<s.offset + s.size), as: UTF8.self))
+                text = Caption.plain(String(decoding: d.array(r), as: UTF8.self))
             } else {
-                var f = Fields(d, at: s.offset)
+                var f = Fields(d, at: r.lowerBound)
                 let n = min(f.take(2), s.size - 2), b = d.array(f.position..<f.position + n)
                 text = b.starts(with: [0xFE, 0xFF]) ? String(decoding: stride(from: 2, to: n - 1, by: 2).map { UInt16(b[$0]) << 8 | UInt16(b[$0 + 1]) }, as: UTF16.self) : String(decoding: b, as: UTF8.self)
             }

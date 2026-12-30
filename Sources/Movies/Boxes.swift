@@ -49,6 +49,25 @@ struct Box {
         }
         return boxes
     }
+    /// The boxes of a whole file, of which only the heads are read.
+    static func all(_ w: inout MediaWindow) -> [Box] {
+        var boxes: [Box] = [], i = 0
+        while i + 8 <= w.source.count {
+            let (bytes, r) = w.take(i..<i + 16)
+            var f = Fields(bytes.span.bytes, at: r.lowerBound), n = f.take(4)
+            let name = f.name()
+            if n == 1 { n = f.take(8) } else if n == 0 { n = w.source.count - i }
+            let head = f.position - r.lowerBound
+            // What is cut off at the end can still have samples.
+            guard n >= head, n <= w.source.count - i || name == "mdat", !f.isShort else { break }
+            boxes.append(Box(name: name, start: i + head, end: i + min(n, w.source.count - i)))
+            if n > w.source.count - i { break }
+            i += n
+        }
+        return boxes
+    }
+    /// The same place in a part of the file, and what is there.
+    func load(_ w: inout MediaWindow) -> (bytes: [UInt8], box: Box) { let (bytes, r) = w.take(start..<end); return (bytes, Box(name: name, start: r.lowerBound, end: r.upperBound)) }
     /// Those within this one, after `skip` bytes.
     func boxes(_ d: RawSpan, skip: Int = 0) -> [Box] { start + skip <= end ? Box.all(d, start + skip..<end) : [] }
 }

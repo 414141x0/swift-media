@@ -2,6 +2,7 @@
 // What all files come down to: pieces of data, and what makes sound out of them.
 
 import MediaBits
+import Movies
 
 /// Pieces of a file that are decoded one after the other.
 struct Packets: Sendable {
@@ -10,6 +11,8 @@ struct Packets: Sendable {
     var size: Int
     /// Which sample each begins with, if they aren't all as long.
     var firsts: [Int] = []
+    /// How many there were before them that aren't here any more.
+    var before = 0
 
     var count: Int { starts.count }
     func first(_ i: Int) -> Int { firsts.isEmpty ? i * size : i < firsts.count ? firsts[i] : firsts[firsts.count - 1] + size }
@@ -34,10 +37,12 @@ enum Coding: Sendable { case mpeg(channels: Int), aac(AACSettings), flac(FLACSet
 
 /// Reads the sound of a file from any place on, as much at a time as is needed. It keeps what later parts need of earlier ones.
 public struct SoundReader: ~Copyable {
-    private let bytes: [UInt8], packets: Packets, coding: Coding, skip: Int
+    private var packets: Packets, later: LaterPackets?
+    private let coding: Coding, skip: Int
     public let channels: Int
     /// How many samples of each channel there are.
     public let count: Int
+    private var window: MediaWindow
     /// The next sample.
     public private(set) var position = 0
 
@@ -46,13 +51,15 @@ public struct SoundReader: ~Copyable {
     private var next = 0, rest: [Float] = [], used = 0
 
     public init(_ file: SoundFile) {
-        bytes = file.data; packets = file.packets; coding = file.coding; skip = file.skip; channels = file.channels; count = file.count
+        // What belongs to a film is among its pictures, a few packets at a time.
+        window = MediaWindow(file.source, size: 1 << 14); packets = file.packets; later = file.later; coding = file.coding; skip = file.skip; channels = file.channels; count = file.count
         seek(to: 0)
     }
 
     /// Goes on with another sample.
     public mutating func seek(to sample: Int) {
         position = min(max(sample, 0), count)
+        if later != nil { packets = later!.packets(at: position + skip) }
         rest.removeAll(keepingCapacity: true); used = 0
         let target = position + skip, wanted = packets.index(of: target)
         mpeg = nil; aac = nil; flac = nil; alac = nil; vorbis = nil; opus = nil
@@ -87,12 +94,18 @@ public struct SoundReader: ~Copyable {
         swap(&all, &rest)
         used = 0
     }
+    /// Finds more packets, and forgets those that were decoded. Returns false if there are none.
+    private mutating func readOn() -> Bool {
+        guard later != nil, let more = later!.next() else { return false }
+        packets = more; next = 0
+        return true
+    }
     /// The next packet. One that is damaged is silent.
     private mutating func decode(_ out: inout MutableSpan<Float>, at start: Int) {
-        let d = bytes.span.bytes.extracting(packets.starts[next]..<packets.ends[next])
+        let (bytes, r) = window.take(packets.starts[next]..<packets.ends[next]), d = bytes.span.bytes.extracting(r)
         switch coding {
         case .mpeg(let channels): if let h = MPEGHeader(d, at: 0), h.channels == channels { _ = mpeg?.decode(d, h, into: &out, at: start) }
-        case .aac: _ = aac?.decode(d, number: next, into: &out, at: start)
+        case .aac: _ = aac?.decode(d, number: next &+ packets.before, into: &out, at: start)
         case .flac: _ = flac?.decode(d, count: packets.first(next + 1) - packets.first(next), into: &out, at: start)
         case .alac: _ = alac?.decode(d, count: packets.first(next + 1) - packets.first(next), into: &out, at: start)
         case .vorbis(let all):
@@ -116,7 +129,7 @@ public struct SoundReader: ~Copyable {
                 let n = min(rest.count - used, (wanted - made) * channels)
                 for i in 0..<n { out[made &* channels &+ i] = rest[used &+ i] }
                 used += n; made += n / channels
-            } else if next >= packets.count {
+            } else if next >= packets.count, !readOn() {
                 // The file says that there is more than there is.
                 for i in made * channels..<wanted * channels { out[i] = 0 }
                 made = wanted

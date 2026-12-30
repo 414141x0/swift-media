@@ -39,10 +39,13 @@ public struct MovieTrack: Sendable {
     public var cut = 0
     /// In the order in which they are decoded.
     public var samples: [MovieSample] = []
+    /// What there is to find them, if that is only done when it is their turn.
+    var later: LaterSamples?
     public init() {}
 
     public var duration: Double {
         guard scale > 0 else { return 0 }
+        if let later { return later.duration }
         let end = samples.reduce(0) { max($0, $1.shown + $1.duration) }
         return Double(length ?? end - start) / Double(scale)
     }
@@ -51,6 +54,14 @@ public struct MovieTrack: Sendable {
 }
 
 public struct Movie: Sendable {
+    /// When it is looked for where samples are.
+    public enum Search: Sendable {
+        /// At once, so that ``MovieTrack/samples`` has all of them.
+        case now
+        /// When it is their turn, for files that say so nowhere but among the samples themselves. Those are Matroska files, of which a large
+        /// one would have to be read from one end to the other. All others have a list, which is read at once.
+        case later
+    }
     public var tracks: [MovieTrack] = []
     /// How long it is, in seconds.
     public var duration: Double { tracks.reduce(0) { max($0, $1.duration) } }
@@ -65,17 +76,21 @@ public struct Movie: Sendable {
     }
 
     /// Reads all but the samples themselves.
-    public init(_ data: borrowing Span<UInt8>) throws(MediaError) {
-        if Self.isMatroska(data) { self = try Movie(matroska: data.bytes); return }
-        let d = data.bytes, all = Box.all(d, 0..<d.byteCount)
-        guard let moov = all["moov"] else { throw .unsupported }
-        let boxes = moov.boxes(d)
+    public init(_ data: [UInt8]) throws(MediaError) { try self.init(MediaSource(data)) }
+    /// Reads all but the samples themselves, and of a large file little more than that.
+    public init(_ source: MediaSource, samples: Search = .now) throws(MediaError) {
+        let head = source[0..<64]
+        if Self.isMatroska(head.span) { self = try Movie(matroska: source, samples); return }
+        var w = MediaWindow(source, size: 4096)
+        let all = Box.all(&w)
+        guard let (bytes, moov) = all["moov"]?.load(&w) else { throw .unsupported }
+        let d = bytes.span.bytes, boxes = moov.boxes(d)
         var scale = 1000
         if let m = boxes["mvhd"] { var f = Fields(d, at: m.start); let isLong = f.take(1) == 1; f.skip(3 + (isLong ? 16 : 8)); scale = max(f.take(4), 1) }
-        for t in boxes where t.name == "trak" { if let t = MovieTrack(d, t, scale) { tracks.append(t) } }
+        for t in boxes where t.name == "trak" { if let t = MovieTrack(d, t, scale, source.count) { tracks.append(t) } }
         // Films that are sent in pieces have the rest of the samples next to them.
         if let more = boxes["mvex"]?.boxes(d) {
-            for m in all where m.name == "moof" { readPiece(d, m, more) }
+            for m in all where m.name == "moof" { let (bytes, box) = m.load(&w); readPiece(bytes.span.bytes, box, m.start - box.start, more, d) }
         }
         if let udta = boxes["udta"]?.boxes(d) ?? boxes["meta"].map({ [$0] }), let meta = udta["meta"], let list = (meta.boxes(d, skip: 4)["ilst"] ?? meta.boxes(d)["ilst"]) { readTitles(d, list) }
         if tracks.isEmpty { throw .damaged }
@@ -96,7 +111,10 @@ public struct Movie: Sendable {
             if b.name == "covr" { cover = value } else if kind == 1 { titles.append((b.name, String(decoding: value, as: UTF8.self))) }
         }
     }
-    private mutating func readPiece(_ d: RawSpan, _ m: Box, _ more: [Box]) {
+    /// - Parameters:
+    ///   - place: Where in the file `d` begins.
+    ///   - more: What holds for all pieces, which is in `head`.
+    private mutating func readPiece(_ d: RawSpan, _ m: Box, _ place: Int, _ more: [Box], _ head: RawSpan) {
         var next = 0
         for t in m.boxes(d) where t.name == "traf" {
             let boxes = t.boxes(d)
@@ -105,9 +123,9 @@ public struct Movie: Sendable {
             let flags = f.take(4), number = f.take(4)
             guard let k = tracks.firstIndex(where: { $0.number == number }) else { continue }
             var duration = 0, size = 0, bits = 0
-            for x in more where x.name == "trex" { var f = Fields(d, at: x.start + 4); if f.take(4) == number { f.skip(4); duration = f.take(4); size = f.take(4); bits = f.take(4) } }
+            for x in more where x.name == "trex" { var f = Fields(head, at: x.start + 4); if f.take(4) == number { f.skip(4); duration = f.take(4); size = f.take(4); bits = f.take(4) } }
             // Places count from where the box around all of this begins.
-            let box = m.start - 8
+            let box = place + m.start - 8
             var base = flags & 1 != 0 ? f.take(8) : flags & 0x20000 != 0 || next == 0 ? box : next
             if flags & 2 != 0 { f.skip(4) }
             if flags & 8 != 0 { duration = f.take(4) }
@@ -135,7 +153,7 @@ public struct Movie: Sendable {
 
 extension MovieTrack {
     /// Nothing if a part that is needed isn't there.
-    init?(_ d: RawSpan, _ trak: Box, _ movieScale: Int) {
+    init?(_ d: RawSpan, _ trak: Box, _ movieScale: Int, _ size: Int) {
         let boxes = trak.boxes(d)
         guard let mdia = boxes["mdia"]?.boxes(d), let mdhd = mdia["mdhd"], let hdlr = mdia["hdlr"], let stbl = mdia["minf"]?.boxes(d)["stbl"]?.boxes(d) else { return nil }
         if let h = boxes["tkhd"] {
@@ -167,7 +185,7 @@ extension MovieTrack {
             }
         }
         if let s = stbl["stsd"], let first = s.boxes(d, skip: 8).first { codec = first.name; readKind(d, first) }
-        readPlaces(d, stbl)
+        readPlaces(d, stbl, size)
     }
     private mutating func readKind(_ d: RawSpan, _ b: Box) {
         var f = Fields(d, at: b.start + 8)
@@ -189,12 +207,12 @@ extension MovieTrack {
         for name: FourLetters in ["avcC", "hvcC", "esds", "alac", "dfLa", "dOps", "av1C", "vpcC"] { if let c = inner[name] { configuration = d.array(c.start..<c.end); break } }
         if let c = inner["enda"], d.array(c.start..<c.end).last == 1 { configuration = [1] }
     }
-    private mutating func readPlaces(_ d: RawSpan, _ stbl: [Box]) {
+    private mutating func readPlaces(_ d: RawSpan, _ stbl: [Box], _ size: Int) {
         guard let sizes = stbl["stsz"] ?? stbl["stz2"], let chunks = stbl["stco"] ?? stbl["co64"], let map = stbl["stsc"], let times = stbl["stts"] else { return }
         var z = Fields(d, at: sizes.start + 4)
         let one = sizes.name == "stsz" ? z.take(4) : 0, width = sizes.name == "stsz" ? 32 : z.take(4) & 255, count = z.take(4)
         // No more than there is room for, whatever the file says.
-        guard one > 0 ? count <= d.byteCount : count * width <= (sizes.end - z.position) * 8 else { return }
+        guard one > 0 ? count <= size : count * width <= (sizes.end - z.position) * 8 else { return }
         samples.reserveCapacity(count)
         var t = Fields(d, at: times.start + 8), sameTime = 0, duration = 0, time = 0
         var bits = Bits(d, at: z.position * 8)

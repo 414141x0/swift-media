@@ -1,7 +1,7 @@
 // Film/Frame.swift
 // Pictures that others are made from, while they are made themselves.
 
-import Synchronization
+import Sync
 import _Concurrency
 
 /// Some rows of a picture. Nothing in it changes any more.

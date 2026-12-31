@@ -4,7 +4,7 @@
 import MediaBits
 public import Movies
 import SIMDKit
-import Synchronization
+import Sync
 import _Concurrency
 
 /// A picture that is to become part of a film.

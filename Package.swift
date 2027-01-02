@@ -15,7 +15,7 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/414141x0/swift-parallel.git", .upToNextMinor(from: "0.2.1")),
         .package(url: "https://github.com/414141x0/swift-sync.git", .upToNextMinor(from: "0.2.1")),
-        .package(url: "https://github.com/414141x0/swift-simd.git", .upToNextMinor(from: "0.7.0")),
+        .package(url: "https://github.com/414141x0/swift-simd.git", .upToNextMinor(from: "0.8.0")),
     ],
     targets: [
         .target(name: "MediaBits", swiftSettings: settings),
